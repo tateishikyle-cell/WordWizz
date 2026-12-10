@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { BookOpen, Compass, Grid3X3, Radio, Trophy } from 'lucide-react';
 import {
   CandyCaneAccent,
@@ -37,6 +37,7 @@ export function OverviewPage({
   const [quickName, setQuickName] = useState(authUser?.name || '');
   const [joining, setJoining] = useState(false);
   const [joinError, setJoinError] = useState<string | null>(null);
+  const nicknameInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (authUser?.name) setQuickName(authUser.name);
@@ -66,6 +67,14 @@ export function OverviewPage({
 
   const joinRoomByCode = async (code: string, playerName?: string) => {
     setJoinError(null);
+    const resolvedName = (playerName ?? quickName).trim();
+    if (!resolvedName) {
+      setJoinError('Please enter your nickname before joining.');
+      nicknameInputRef.current?.focus();
+      nicknameInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+
     setJoining(true);
     try {
       const res = await fetch('/api/rooms/join', {
@@ -73,7 +82,7 @@ export function OverviewPage({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           code: code.trim().toUpperCase(),
-          playerName: (playerName || quickName || authUser?.name || 'Guest Player').trim(),
+          playerName: resolvedName,
         }),
       });
       const data = (await res.json()) as {
@@ -102,11 +111,17 @@ export function OverviewPage({
 
   const handleQuickJoin = (e: FormEvent) => {
     e.preventDefault();
+    setJoinError(null);
     if (quickCode.trim().length < 4) {
       setJoinError('Enter a 6-character room code.');
       return;
     }
-    joinRoomByCode(quickCode);
+    if (!quickName.trim()) {
+      setJoinError('Please enter your nickname before joining.');
+      nicknameInputRef.current?.focus();
+      return;
+    }
+    joinRoomByCode(quickCode, quickName);
   };
 
   const logoBgMap: Record<string, string> = {
@@ -215,15 +230,22 @@ export function OverviewPage({
                   onChange={(e) => setQuickCode(e.target.value.toUpperCase())}
                   placeholder="ROOM CODE (E.G. LEX482)"
                   maxLength={8}
+                  required
                   className="w-full px-3 py-2 text-sm font-mono-num uppercase bg-white border border-[#DFD5C5] rounded-xl focus:outline-none focus:border-[#2563EB]"
                 />
                 <div className="flex gap-2">
                   <input
+                    ref={nicknameInputRef}
                     type="text"
                     value={quickName}
-                    onChange={(e) => setQuickName(e.target.value)}
-                    placeholder="Your nickname"
+                    onChange={(e) => {
+                      setQuickName(e.target.value);
+                      if (joinError) setJoinError(null);
+                    }}
+                    placeholder="Your nickname *"
+                    aria-label="Your nickname (required)"
                     maxLength={28}
+                    required
                     className="flex-1 min-w-0 px-3 py-2 text-sm bg-white border border-[#DFD5C5] rounded-xl focus:outline-none focus:border-[#2563EB]"
                   />
                   <button

@@ -21,9 +21,13 @@ export function JoinRoomModal({ open, initialCode = '', onClose, onJoined }: Joi
     e.preventDefault();
     setError(null);
     const cleanCode = code.trim().toUpperCase();
-    const cleanName = playerName.trim() || 'Guest Player';
+    const cleanName = playerName.trim();
     if (cleanCode.length < 4) {
       setError('Enter the 6-character room code provided by your host.');
+      return;
+    }
+    if (!cleanName) {
+      setError('Please enter your nickname before joining.');
       return;
     }
 
@@ -98,6 +102,7 @@ export function JoinRoomModal({ open, initialCode = '', onClose, onJoined }: Joi
               onChange={(e) => setCode(e.target.value.toUpperCase())}
               placeholder="e.g. LEX482"
               maxLength={8}
+              required
               className="w-full px-3.5 py-2.5 text-base font-mono-num tracking-widest uppercase bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600 focus:bg-white"
               autoFocus
             />
@@ -105,15 +110,19 @@ export function JoinRoomModal({ open, initialCode = '', onClose, onJoined }: Joi
 
           <div>
             <label htmlFor="modal-player-name" className="block text-sm font-medium text-slate-800 mb-1.5">
-              Display Name
+              Nickname <span className="text-[#B91C1C]">*</span>
             </label>
             <input
               id="modal-player-name"
               type="text"
               value={playerName}
-              onChange={(e) => setPlayerName(e.target.value)}
-              placeholder="Your name or nickname"
+              onChange={(e) => {
+                setPlayerName(e.target.value);
+                if (error) setError(null);
+              }}
+              placeholder="Your nickname (required)"
               maxLength={28}
+              required
               className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600 focus:bg-white"
             />
           </div>

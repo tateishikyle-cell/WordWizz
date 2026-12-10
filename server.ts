@@ -2089,7 +2089,11 @@ app.post('/api/rooms/join', (req, res) => {
       res.status(400).json({ error: 'Enter a 6-character room code.' });
       return;
     }
-    const { room, playerId, playerToken } = joinRoom(code, playerName || 'Guest', teamId);
+    if (!playerName) {
+      res.status(400).json({ error: 'Please enter your nickname.' });
+      return;
+    }
+    const { room, playerId, playerToken } = joinRoom(code, playerName, teamId);
     res.json({
       code: room.code,
       playerId,

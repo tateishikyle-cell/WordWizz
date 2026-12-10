@@ -149,6 +149,7 @@ export function ScrabbleView({
   const [joinCode, setJoinCode] = useState('');
   const [joinName, setJoinName] = useState(authUser?.name || '');
   const [setupError, setSetupError] = useState<string | null>(null);
+  const [joinSetupError, setJoinSetupError] = useState<string | null>(null);
   const [roomActionLoading, setRoomActionLoading] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
 
@@ -562,15 +563,25 @@ export function ScrabbleView({
 
   const handleJoinRoom = async (e: FormEvent) => {
     e.preventDefault();
-    setSetupError(null);
+    setJoinSetupError(null);
+    const cleanCode = joinCode.trim().toUpperCase();
+    const cleanName = joinName.trim();
+    if (cleanCode.length < 4) {
+      setJoinSetupError('Enter a 6-character table code.');
+      return;
+    }
+    if (!cleanName) {
+      setJoinSetupError('Please enter your nickname before joining.');
+      return;
+    }
     setRoomActionLoading(true);
     try {
       const res = await fetch('/api/rooms/join', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          code: joinCode.trim().toUpperCase(),
-          playerName: joinName.trim() || authUser?.name || 'Player',
+          code: cleanCode,
+          playerName: cleanName,
         }),
       });
       const data = (await res.json()) as {
@@ -581,7 +592,7 @@ export function ScrabbleView({
         state: RoomSnapshot;
       };
       if (!res.ok) {
-        setSetupError(data.error || 'Could not join table.');
+        setJoinSetupError(data.error || 'Could not join table.');
         return;
       }
       onEnterRoom({
@@ -591,7 +602,7 @@ export function ScrabbleView({
         initialState: data.state,
       });
     } catch {
-      setSetupError('Network error while joining table.');
+      setJoinSetupError('Network error while joining table.');
     } finally {
       setRoomActionLoading(false);
     }
@@ -977,23 +988,33 @@ export function ScrabbleView({
                   onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
                   placeholder="e.g. SCR729"
                   maxLength={8}
+                  required
                   className="w-full px-3.5 py-2 text-sm font-mono-num uppercase tracking-widest bg-[#FAF7F0] border border-[#DFD5C5] rounded-xl focus:outline-none focus:border-[#2563EB] focus:bg-white"
                 />
               </div>
               <div>
                 <label htmlFor="team-join-name" className="block text-sm font-semibold text-slate-800 mb-1">
-                  Your Name
+                  Nickname <span className="text-[#B91C1C]">*</span>
                 </label>
                 <input
                   id="team-join-name"
                   type="text"
                   value={joinName}
-                  onChange={(e) => setJoinName(e.target.value)}
-                  placeholder="Your nickname"
+                  onChange={(e) => {
+                    setJoinName(e.target.value);
+                    if (joinSetupError) setJoinSetupError(null);
+                  }}
+                  placeholder="Your nickname (required)"
                   maxLength={28}
+                  required
                   className="w-full px-3.5 py-2 text-sm bg-[#FAF7F0] border border-[#DFD5C5] rounded-xl focus:outline-none focus:border-[#2563EB] focus:bg-white"
                 />
               </div>
+              {joinSetupError && (
+                <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                  {joinSetupError}
+                </p>
+              )}
               <button
                 type="submit"
                 disabled={roomActionLoading}
@@ -1434,23 +1455,33 @@ export function ScrabbleView({
                 onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
                 placeholder="e.g. SCR729"
                 maxLength={8}
+                required
                 className="w-full px-3.5 py-2 text-sm font-mono-num uppercase tracking-widest bg-[#FAF7F0] border border-[#DFD5C5] rounded-xl focus:outline-none focus:border-[#2563EB] focus:bg-white"
               />
             </div>
             <div>
               <label htmlFor="scr-join-name" className="block text-sm font-medium text-slate-800 mb-1">
-                Your Name
+                Nickname <span className="text-[#B91C1C]">*</span>
               </label>
               <input
                 id="scr-join-name"
                 type="text"
                 value={joinName}
-                onChange={(e) => setJoinName(e.target.value)}
-                placeholder="Your nickname"
+                onChange={(e) => {
+                  setJoinName(e.target.value);
+                  if (joinSetupError) setJoinSetupError(null);
+                }}
+                placeholder="Your nickname (required)"
                 maxLength={28}
+                required
                 className="w-full px-3.5 py-2 text-sm bg-[#FAF7F0] border border-[#DFD5C5] rounded-xl focus:outline-none focus:border-[#2563EB] focus:bg-white"
               />
             </div>
+            {joinSetupError && (
+              <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                {joinSetupError}
+              </p>
+            )}
             <button
               type="submit"
               disabled={roomActionLoading}

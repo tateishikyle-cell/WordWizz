@@ -80,6 +80,7 @@ export function ContextoView({ activeRoom, onEnterRoom, onLeaveRoom }: ContextoV
   const [joinName, setJoinName] = useState('');
   const [roomActionLoading, setRoomActionLoading] = useState(false);
   const [setupError, setSetupError] = useState<string | null>(null);
+  const [joinSetupError, setJoinSetupError] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
   const [nextRoundCustom, setNextRoundCustom] = useState('');
 
@@ -247,15 +248,25 @@ export function ContextoView({ activeRoom, onEnterRoom, onLeaveRoom }: ContextoV
 
   const handleJoinRoom = async (e: FormEvent) => {
     e.preventDefault();
-    setSetupError(null);
+    setJoinSetupError(null);
+    const cleanCode = joinCode.trim().toUpperCase();
+    const cleanName = joinName.trim();
+    if (cleanCode.length < 4) {
+      setJoinSetupError('Enter a 6-character room code.');
+      return;
+    }
+    if (!cleanName) {
+      setJoinSetupError('Please enter your nickname before joining.');
+      return;
+    }
     setRoomActionLoading(true);
     try {
       const res = await fetch('/api/rooms/join', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          code: joinCode.trim().toUpperCase(),
-          playerName: joinName.trim() || 'Player',
+          code: cleanCode,
+          playerName: cleanName,
         }),
       });
       const data = (await res.json()) as {
@@ -266,7 +277,7 @@ export function ContextoView({ activeRoom, onEnterRoom, onLeaveRoom }: ContextoV
         state: RoomSnapshot;
       };
       if (!res.ok) {
-        setSetupError(data.error || 'Could not join room.');
+        setJoinSetupError(data.error || 'Could not join room.');
         return;
       }
       onEnterRoom({
@@ -276,7 +287,7 @@ export function ContextoView({ activeRoom, onEnterRoom, onLeaveRoom }: ContextoV
         initialState: data.state,
       });
     } catch {
-      setSetupError('Network error while joining room.');
+      setJoinSetupError('Network error while joining room.');
     } finally {
       setRoomActionLoading(false);
     }
@@ -447,24 +458,35 @@ export function ContextoView({ activeRoom, onEnterRoom, onLeaveRoom }: ContextoV
                 onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
                 placeholder="e.g. LEX482"
                 maxLength={8}
+                required
                 className="w-full px-3.5 py-2 text-sm font-mono-num uppercase tracking-widest bg-[#FAF7F0] border border-[#DFD5C5] rounded-lg focus:outline-none focus:border-[#2563EB] focus:bg-white"
               />
             </div>
 
             <div>
               <label htmlFor="ctx-join-name" className="block text-sm font-medium text-slate-800 mb-1">
-                Nickname
+                Nickname <span className="text-[#B91C1C]">*</span>
               </label>
               <input
                 id="ctx-join-name"
                 type="text"
                 value={joinName}
-                onChange={(e) => setJoinName(e.target.value)}
-                placeholder="Your name"
+                onChange={(e) => {
+                  setJoinName(e.target.value);
+                  if (joinSetupError) setJoinSetupError(null);
+                }}
+                placeholder="Your nickname (required)"
                 maxLength={28}
+                required
                 className="w-full px-3.5 py-2 text-sm bg-[#FAF7F0] border border-[#DFD5C5] rounded-lg focus:outline-none focus:border-[#2563EB] focus:bg-white"
               />
             </div>
+
+            {joinSetupError && (
+              <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                {joinSetupError}
+              </p>
+            )}
 
             <button
               type="submit"
