@@ -1,9 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
+  BookOpen,
   Check,
   Edit3,
   GraduationCap,
   LogOut,
+  Megaphone,
   Plus,
   Radio,
   ShieldCheck,
@@ -15,7 +17,9 @@ import { playTone } from '../lib/audio';
 import type {
   ActiveRoomSession,
   AuthUser,
+  ClassRecord,
   GlobalEventRecord,
+  MessageRecord,
   QuizRecord,
   RoomSnapshot,
   TeacherAdminRow,
@@ -28,6 +32,9 @@ interface TeacherStudioViewProps {
   onLogout: () => void;
   onOpenQuizBuilder: () => void;
   onOpenClasses: () => void;
+  onOpenClassById?: (classId: string) => void;
+  onClassesChanged?: () => void;
+  onBroadcastSent?: () => void;
   onEnterRoom: (session: ActiveRoomSession) => void;
 }
 
@@ -38,6 +45,9 @@ export function TeacherStudioView({
   onLogout,
   onOpenQuizBuilder,
   onOpenClasses,
+  onOpenClassById,
+  onClassesChanged,
+  onBroadcastSent,
   onEnterRoom,
 }: TeacherStudioViewProps) {
   // Teacher sign-in (Name + Teacher password)
@@ -60,11 +70,26 @@ export function TeacherStudioView({
   const [hostingBusy, setHostingBusy] = useState(false);
 
   // Admin Panel state
-  const [adminTab, setAdminTab] = useState<'teachers' | 'events'>('teachers');
+  const [adminTab, setAdminTab] = useState<'teachers' | 'classes' | 'broadcasts' | 'events'>('teachers');
   const [teachersList, setTeachersList] = useState<TeacherAdminRow[]>([]);
+  const [adminClasses, setAdminClasses] = useState<Array<ClassRecord & { assignmentCount?: number }>>([]);
+  const [siteBroadcasts, setSiteBroadcasts] = useState<MessageRecord[]>([]);
   const [loadingTeachers, setLoadingTeachers] = useState(false);
   const [adminMessage, setAdminMessage] = useState<string | null>(null);
   const [adminActionError, setAdminActionError] = useState<string | null>(null);
+
+  // Admin own-class create & delete state
+  const [admClassName, setAdmClassName] = useState('');
+  const [admClassCode, setAdmClassCode] = useState('ADM');
+  const [admClassDesc, setAdmClassDesc] = useState('');
+  const [creatingAdmClass, setCreatingAdmClass] = useState(false);
+  const [confirmDeleteClassId, setConfirmDeleteClassId] = useState<string | null>(null);
+
+  // Admin Broadcast state (no text/length restrictions)
+  const [broadcastScope, setBroadcastScope] = useState<'site' | 'class'>('site');
+  const [broadcastClassId, setBroadcastClassId] = useState('');
+  const [broadcastBody, setBroadcastBody] = useState('');
+  const [sendingBroadcast, setSendingBroadcast] = useState(false);
 
   // Admin create teacher form
   const [newTchName, setNewTchName] = useState('');
@@ -82,7 +107,7 @@ export function TeacherStudioView({
   const [eventsList, setEventsList] = useState<GlobalEventRecord[]>([]);
   const [evtTitle, setEvtTitle] = useState('');
   const [evtDesc, setEvtDesc] = useState('');
-  const [evtMode, setEvtMode] = useState<GlobalEventRecord['mode']>('quiz');
+  const [evtMode, setEvtMode] = useState<'quiz' | 'contexto' | 'scrabble' | 'scrabble_team'>('quiz');
   const [evtQuizId, setEvtQuizId] = useState('');
   const [evtSecretWord, setEvtSecretWord] = useState('');
   const [launchingEvent, setLaunchingEvent] = useState(false);
@@ -113,9 +138,11 @@ export function TeacherStudioView({
     if (!isAdmin || !authToken) return;
     setLoadingTeachers(true);
     try {
-      const [tRes, eRes] = await Promise.all([
+      const [tRes, eRes, cRes, bRes] = await Promise.all([
         fetch('/api/admin/teachers', { headers: { Authorization: `Bearer ${authToken}` } }),
         fetch('/api/events'),
+        fetch('/api/admin/classes', { headers: { Authorization: `Bearer ${authToken}` } }),
+        fetch('/api/broadcasts/site'),
       ]);
       if (tRes.ok) {
         const tData = (await tRes.json()) as { teachers?: TeacherAdminRow[] };
@@ -124,6 +151,20 @@ export function TeacherStudioView({
       if (eRes.ok) {
         const eData = (await eRes.json()) as { events?: GlobalEventRecord[] };
         setEventsList(eData.events || []);
+      }
+      if (cRes.ok) {
+        const cData = (await cRes.json()) as {
+          classes?: Array<ClassRecord & { assignmentCount?: number }>;
+        };
+        const clsList = cData.classes || [];
+        setAdminClasses(clsList);
+        if (!broadcastClassId && clsList.length > 0) {
+          setBroadcastClassId(clsList[0].id);
+        }
+      }
+      if (bRes.ok) {
+        const bData = (await bRes.json()) as { broadcasts?: MessageRecord[] };
+        setSiteBroadcasts(bData.broadcasts || []);
       }
     } finally {
       setLoadingTeachers(false);
@@ -310,6 +351,134 @@ export function TeacherStudioView({
       setAdminMessage('Teacher account removed.');
       await loadAdminData();
     }
+  };
+
+  // Admin Class Creation, Pinning & Deletion
+  const handleAdminCreateClass = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!authToken) return;
+    setAdminActionError(null);
+    setAdminMessage(null);
+    setCreatingAdmClass(true);
+    try {
+      const res = await fetch('/api/classes', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          name: admClassName,
+          logoText: admClassCode || 'ADM',
+          logoColor: 'coral',
+          logoIcon: 'award',
+          description: admClassDesc,
+        }),
+      });
+      const data = (await res.json()) as { error?: string; classRecord?: ClassRecord };
+      if (!res.ok || !data.classRecord) {
+        setAdminActionError(data.error || 'Could not create admin class.');
+        return;
+      }
+      setAdmClassName('');
+      setAdmClassDesc('');
+      setAdminMessage(`Created your class "${data.classRecord.name}" (Join code: ${data.classRecord.joinCode}).`);
+      playTone('chime');
+      await loadAdminData();
+      onClassesChanged?.();
+    } finally {
+      setCreatingAdmClass(false);
+    }
+  };
+
+  const handleAdminJoinClass = async (classId: string) => {
+    if (!authToken) return;
+    setAdminActionError(null);
+    const res = await fetch('/api/classes/join', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify({ classId }),
+    });
+    const data = (await res.json()) as { error?: string; className?: string };
+    if (!res.ok) {
+      setAdminActionError(data.error || 'Could not enter class.');
+      return;
+    }
+    setAdminMessage(`Entered "${data.className || 'class'}" and pinned it to your top tabs.`);
+    playTone('chime');
+    await loadAdminData();
+    onClassesChanged?.();
+  };
+
+  const handleAdminDeleteClass = async (classId: string) => {
+    if (!authToken) return;
+    setAdminActionError(null);
+    const res = await fetch(`/api/admin/classes/${classId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    const data = (await res.json()) as { error?: string };
+    if (!res.ok) {
+      setAdminActionError(data.error || 'Could not delete class.');
+      return;
+    }
+    setConfirmDeleteClassId(null);
+    setAdminMessage('Class and all its assignments/messages deleted.');
+    playTone('chime');
+    await loadAdminData();
+    onClassesChanged?.();
+  };
+
+  // Admin Unrestricted Broadcasts
+  const handleSendAdminBroadcast = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!authToken || !broadcastBody.trim()) return;
+    setAdminActionError(null);
+    setAdminMessage(null);
+    setSendingBroadcast(true);
+    try {
+      const res = await fetch('/api/admin/broadcast', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          scope: broadcastScope,
+          classId: broadcastScope === 'class' ? broadcastClassId : undefined,
+          body: broadcastBody,
+        }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setAdminActionError(data.error || 'Could not send broadcast.');
+        return;
+      }
+      setBroadcastBody('');
+      setAdminMessage(
+        broadcastScope === 'site'
+          ? 'Broadcast published across the whole site.'
+          : 'Broadcast sent into the selected class chat.'
+      );
+      playTone('success');
+      await loadAdminData();
+      onBroadcastSent?.();
+    } finally {
+      setSendingBroadcast(false);
+    }
+  };
+
+  const handleDeleteBroadcast = async (messageId: string) => {
+    if (!authToken) return;
+    await fetch(`/api/admin/messages/${messageId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    await loadAdminData();
+    onBroadcastSent?.();
   };
 
   // Admin Global Events handlers
@@ -599,41 +768,61 @@ export function TeacherStudioView({
 
       {/* ADMIN PANEL (VISIBLE WHEN SIGNED IN AS ADMIN) */}
       {isAdmin && (
-        <section className="rounded-2xl border-2 border-[#FB7150] bg-[#FFF5F2] p-3 space-y-4">
-          <div className="bg-white rounded-xl p-6 space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+        <section className="rounded-2xl border-2 border-[#B91C1C] bg-[#FFF5F5] p-3 space-y-4">
+          <div className="bg-[#FFFDF9] rounded-xl p-6 space-y-5 border border-[#F3CECD]">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EFE8DC] pb-4">
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-[#FB7150] text-white flex items-center justify-center">
+                <div className="w-10 h-10 rounded-xl bg-[#B91C1C] text-white flex items-center justify-center">
                   <ShieldCheck className="w-5 h-5" />
                 </div>
                 <div>
                   <h2 className="text-xl font-extrabold text-slate-900">Admin Panel</h2>
-                  <p className="text-xs text-slate-500">
-                    Manage teacher accounts and host live site-wide events
+                  <p className="text-xs text-slate-600">
+                    Manage teachers, create/delete classes, broadcast without restrictions, and host live events
                   </p>
                 </div>
               </div>
 
-              <div className="inline-flex items-center p-1 bg-slate-100 rounded-full">
+              <div className="inline-flex flex-wrap items-center p-1 bg-slate-100 rounded-2xl sm:rounded-full gap-1">
                 <button
                   type="button"
                   onClick={() => setAdminTab('teachers')}
-                  className={`inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-bold rounded-full transition-colors ${
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-full transition-colors ${
                     adminTab === 'teachers' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
                   }`}
                 >
                   <Users className="w-3.5 h-3.5" />
-                  <span>Teacher Accounts ({teachersList.length})</span>
+                  <span>Teachers ({teachersList.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAdminTab('classes')}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-full transition-colors ${
+                    adminTab === 'classes' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+                  }`}
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>Classes ({adminClasses.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAdminTab('broadcasts')}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-full transition-colors ${
+                    adminTab === 'broadcasts' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+                  }`}
+                >
+                  <Megaphone className="w-3.5 h-3.5" />
+                  <span>Broadcasts</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setAdminTab('events')}
-                  className={`inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-bold rounded-full transition-colors ${
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-full transition-colors ${
                     adminTab === 'events' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
                   }`}
                 >
                   <Radio className="w-3.5 h-3.5" />
-                  <span>Host Events ({eventsList.filter((e) => e.status === 'live').length} Live)</span>
+                  <span>Events ({eventsList.filter((e) => e.status === 'live').length} Live)</span>
                 </button>
               </div>
             </div>
@@ -796,6 +985,210 @@ export function TeacherStudioView({
               </div>
             )}
 
+            {adminTab === 'classes' && (
+              <div className="space-y-6">
+                <form
+                  onSubmit={handleAdminCreateClass}
+                  className="bg-[#F4F7FC] border border-slate-200 rounded-xl p-4 space-y-3"
+                >
+                  <p className="text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
+                    <Plus className="w-4 h-4 text-[#3B6FF5]" />
+                    <span>Create Your Own Admin Class</span>
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                    <input
+                      type="text"
+                      value={admClassName}
+                      onChange={(e) => setAdmClassName(e.target.value)}
+                      placeholder="Class Name"
+                      required
+                      className="px-3 py-2 text-xs bg-white border border-slate-300 rounded-xl"
+                    />
+                    <input
+                      type="text"
+                      value={admClassCode}
+                      onChange={(e) => setAdmClassCode(e.target.value.toUpperCase())}
+                      maxLength={6}
+                      placeholder="Badge (e.g. ADM)"
+                      className="px-3 py-2 text-xs font-mono-num uppercase bg-white border border-slate-300 rounded-xl"
+                    />
+                    <input
+                      type="text"
+                      value={admClassDesc}
+                      onChange={(e) => setAdmClassDesc(e.target.value)}
+                      placeholder="Description (optional)"
+                      className="px-3 py-2 text-xs bg-white border border-slate-300 rounded-xl"
+                    />
+                    <button
+                      type="submit"
+                      disabled={creatingAdmClass}
+                      className="py-2 px-4 text-xs font-bold text-white bg-[#3B6FF5] hover:bg-[#2E5CE0] rounded-xl disabled:opacity-60"
+                    >
+                      {creatingAdmClass ? 'Creating…' : 'Create My Class'}
+                    </button>
+                  </div>
+                </form>
+
+                {adminClasses.length === 0 ? (
+                  <p className="text-xs text-slate-500 text-center py-6">No classes created on the site yet.</p>
+                ) : (
+                  <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden">
+                    {adminClasses.map((cls) => (
+                      <div key={cls.id} className="p-4 bg-white flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <p className="font-bold text-sm text-slate-900">{cls.name}</p>
+                          <p className="text-xs text-slate-500">
+                            Owner: {cls.teacherName} · Code{' '}
+                            <span className="font-mono-num font-bold text-slate-700">{cls.joinCode}</span> ·{' '}
+                            {cls.memberCount} members · {cls.assignmentCount ?? 0} assignments
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => onOpenClassById?.(cls.id)}
+                            className="px-3.5 py-1.5 text-xs font-bold text-white bg-[#3B6FF5] hover:bg-[#2E5CE0] rounded-full"
+                          >
+                            Open Class
+                          </button>
+                          {!cls.joined && (
+                            <button
+                              type="button"
+                              onClick={() => handleAdminJoinClass(cls.id)}
+                              className="px-3.5 py-1.5 text-xs font-bold text-slate-900 bg-[#FDE047] hover:bg-[#FACC15] rounded-full"
+                            >
+                              Pin to Top Tabs
+                            </button>
+                          )}
+                          {confirmDeleteClassId === cls.id ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleAdminDeleteClass(cls.id)}
+                                className="px-3 py-1.5 text-xs font-bold text-white bg-red-600 rounded-full"
+                              >
+                                Confirm Delete
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteClassId(null)}
+                                className="px-2.5 py-1.5 text-xs font-semibold text-slate-600 bg-slate-100 rounded-full"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteClassId(cls.id)}
+                              aria-label={`Delete class ${cls.name}`}
+                              className="p-2 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-full"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {adminTab === 'broadcasts' && (
+              <div className="space-y-6">
+                <form
+                  onSubmit={handleSendAdminBroadcast}
+                  className="bg-[#F4F7FC] border border-slate-200 rounded-xl p-4 space-y-3"
+                >
+                  <p className="text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
+                    <Megaphone className="w-4 h-4 text-[#FB7150]" />
+                    <span>Send Unrestricted Admin Broadcast</span>
+                  </p>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">Broadcast Target</label>
+                      <select
+                        value={broadcastScope}
+                        onChange={(e) => setBroadcastScope(e.target.value as 'site' | 'class')}
+                        className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-xl"
+                      >
+                        <option value="site">Whole Site (Everyone)</option>
+                        <option value="class">Specific Class Chat</option>
+                      </select>
+                    </div>
+                    {broadcastScope === 'class' && (
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">Select Class</label>
+                        <select
+                          value={broadcastClassId}
+                          onChange={(e) => setBroadcastClassId(e.target.value)}
+                          className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-xl"
+                        >
+                          {adminClasses.map((cls) => (
+                            <option key={cls.id} value={cls.id}>
+                              {cls.name} ({cls.teacherName})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+
+                  <textarea
+                    rows={3}
+                    value={broadcastBody}
+                    onChange={(e) => setBroadcastBody(e.target.value)}
+                    placeholder="Write any announcement or message without length or content restrictions…"
+                    required
+                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:border-[#3B6FF5]"
+                  />
+
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={sendingBroadcast || (broadcastScope === 'class' && !broadcastClassId)}
+                      className="px-5 py-2 text-xs font-bold text-white bg-[#FB7150] hover:bg-[#EA5E3D] rounded-full disabled:opacity-60"
+                    >
+                      {sendingBroadcast ? 'Broadcasting…' : 'Send Broadcast'}
+                    </button>
+                  </div>
+                </form>
+
+                <div className="space-y-2.5">
+                  <p className="text-xs font-extrabold text-slate-700">Recent Site-Wide Broadcasts</p>
+                  {siteBroadcasts.length === 0 ? (
+                    <p className="text-xs text-slate-500">No site-wide broadcasts posted yet.</p>
+                  ) : (
+                    siteBroadcasts.map((msg) => (
+                      <div
+                        key={msg.id}
+                        className="border border-slate-200 rounded-xl p-3.5 bg-white flex items-start justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-[#FB7150]">
+                            {msg.senderName} · {new Date(msg.createdAt).toLocaleString()}
+                          </p>
+                          <p className="text-sm text-slate-800 whitespace-pre-wrap break-words mt-1">
+                            {msg.body}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteBroadcast(msg.id)}
+                          aria-label="Delete broadcast"
+                          className="p-1.5 text-slate-400 hover:text-red-600 rounded-full hover:bg-red-50 shrink-0"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+
             {adminTab === 'events' && (
               <div className="space-y-6">
                 {/* Launch Global Event Form */}
@@ -822,12 +1215,15 @@ export function TeacherStudioView({
                       <label className="block text-xs font-bold text-slate-700 mb-1">Game Mode</label>
                       <select
                         value={evtMode}
-                        onChange={(e) => setEvtMode(e.target.value as GlobalEventRecord['mode'])}
+                        onChange={(e) =>
+                          setEvtMode(e.target.value as 'quiz' | 'contexto' | 'scrabble' | 'scrabble_team')
+                        }
                         className="w-full px-3.5 py-2 text-xs bg-white border border-slate-300 rounded-xl"
                       >
                         <option value="quiz">Big Live Quiz</option>
                         <option value="contexto">Global Contexto</option>
-                        <option value="scrabble">Scrabble Tournament</option>
+                        <option value="scrabble">Scrabble Table</option>
+                        <option value="scrabble_team">Scrabble Team Match (Leaderboards)</option>
                       </select>
                     </div>
                   </div>
@@ -958,11 +1354,11 @@ export function TeacherStudioView({
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-2xl p-6 flex flex-col justify-between gap-4">
+        <div className="bg-[#FFFDF9] border border-[#E5DFD3] rounded-2xl p-6 flex flex-col justify-between gap-4">
           <div>
-            <h2 className="text-lg font-extrabold text-slate-900">Host Scrabble Table</h2>
+            <h2 className="text-lg font-extrabold text-slate-900">Host Scrabble Table or Team Match</h2>
             <p className="text-sm text-slate-600 mt-1">
-              Open a live multiplayer Scrabble table for classroom vocabulary and spelling practice.
+              Open a live multiplayer Scrabble table or Team Match with real-time leaderboards.
             </p>
           </div>
           <div className="flex flex-wrap gap-2.5">
@@ -970,9 +1366,46 @@ export function TeacherStudioView({
               type="button"
               disabled={hostingBusy}
               onClick={() => launchRoom('scrabble')}
-              className="px-4 py-2 text-xs font-bold text-white bg-[#3B6FF5] hover:bg-[#2E5CE0] rounded-full"
+              className="px-4 py-2 text-xs font-bold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-full"
             >
               Host Scrabble
+            </button>
+            <button
+              type="button"
+              disabled={hostingBusy}
+              onClick={async () => {
+                setHostingBusy(true);
+                try {
+                  const res = await fetch('/api/rooms/create', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      mode: 'scrabble',
+                      scrabbleVariant: 'team',
+                      hostName: authUser?.name || 'Teacher',
+                    }),
+                  });
+                  const data = (await res.json()) as {
+                    code: string;
+                    playerId: string;
+                    playerToken: string;
+                    state: RoomSnapshot;
+                  };
+                  if (res.ok) {
+                    onEnterRoom({
+                      code: data.code,
+                      playerId: data.playerId,
+                      playerToken: data.playerToken,
+                      initialState: data.state,
+                    });
+                  }
+                } finally {
+                  setHostingBusy(false);
+                }
+              }}
+              className="px-4 py-2 text-xs font-bold text-white bg-[#B91C1C] hover:bg-[#991B1B] rounded-full"
+            >
+              Host Team Match
             </button>
           </div>
         </div>

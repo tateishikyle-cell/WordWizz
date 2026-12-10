@@ -4,6 +4,7 @@ export type NavTab =
   | 'scrabble'
   | 'quizzes'
   | 'classes'
+  | 'my-classes'
   | 'assignments'
   | 'messages'
   | 'teacher';
@@ -83,7 +84,7 @@ export interface AssignmentRecord {
 
 export interface MessageRecord {
   id: string;
-  channelType: 'class' | 'dm';
+  channelType: 'class' | 'dm' | 'site';
   classId: string;
   senderId: string;
   senderName: string;
@@ -91,12 +92,13 @@ export interface MessageRecord {
   recipientId: string;
   recipientName: string;
   body: string;
+  isBroadcast?: boolean;
   createdAt: number;
 }
 
 export interface MessageThread {
   id: string;
-  channelType: 'class' | 'dm';
+  channelType: 'class' | 'dm' | 'site';
   title: string;
   subtitle: string;
   classId?: string;
@@ -176,6 +178,9 @@ export interface RoomParticipantView {
   isHost: boolean;
   connected: boolean;
   score: number;
+  wins?: number;
+  teamId?: string | null;
+  matchId?: string | null;
   bestRank: number | null;
   guessCount: number;
   solved: boolean;
@@ -186,9 +191,109 @@ export interface RoomParticipantView {
   lastPointsEarned: number;
 }
 
+export interface ScrabbleTeamDefinition {
+  id: string;
+  name: string;
+  color: 'crimson' | 'evergreen' | 'gold' | 'ice';
+}
+
+export interface TeamPlayerLeaderboardRow {
+  playerId: string;
+  name: string;
+  teamId: string | null;
+  teamName: string;
+  teamColor: ScrabbleTeamDefinition['color'];
+  score: number;
+  wins: number;
+  matchLabel: string;
+  matchStatus: 'LOBBY' | 'PLAYING' | 'FINISHED' | 'WAITING';
+  isBotOpponent: boolean;
+  connected: boolean;
+}
+
+export interface TeamLeaderboardRow {
+  teamId: string;
+  name: string;
+  color: ScrabbleTeamDefinition['color'];
+  totalScore: number;
+  wins: number;
+  memberCount: number;
+  activeMatches: number;
+}
+
+export interface ScrabbleSubMatchSummary {
+  id: string;
+  label: string;
+  status: 'PLAYING' | 'FINISHED';
+  isBotMatch: boolean;
+  currentTurnName: string;
+  turnNumber: number;
+  bagCount: number;
+  unlimitedBag?: boolean;
+  winnerName: string | null;
+  players: Array<{
+    id: string;
+    name: string;
+    teamId: string | null;
+    teamName: string;
+    matchScore: number;
+    isBot: boolean;
+  }>;
+  board?: BoardCell[][];
+  moveLog?: Array<{
+    playerId: string;
+    playerName: string;
+    type: 'play' | 'swap' | 'pass';
+    words: string[];
+    score: number;
+    turnNumber: number;
+  }>;
+}
+
+export interface ScrabbleTeamView {
+  status: 'LOBBY' | 'PLAYING' | 'FINISHED';
+  roundNumber: number;
+  teams: ScrabbleTeamDefinition[];
+  playerLeaderboard: TeamPlayerLeaderboardRow[];
+  teamLeaderboard: TeamLeaderboardRow[];
+  matches: ScrabbleSubMatchSummary[];
+  myMatch: {
+    id: string;
+    label: string;
+    status: 'PLAYING' | 'FINISHED';
+    isBotMatch: boolean;
+    board: BoardCell[][];
+    bagCount: number;
+    unlimitedBag?: boolean;
+    turnOrder: string[];
+    currentTurnPlayerId: string | null;
+    turnNumber: number;
+    myRack: ScrabbleTile[];
+    players: Array<{
+      id: string;
+      name: string;
+      teamName: string;
+      teamColor: ScrabbleTeamDefinition['color'];
+      matchScore: number;
+      rackCount: number;
+      isBot: boolean;
+    }>;
+    moveLog: Array<{
+      playerId: string;
+      playerName: string;
+      type: 'play' | 'swap' | 'pass';
+      words: string[];
+      score: number;
+      turnNumber: number;
+    }>;
+    winnerName: string | null;
+  } | null;
+}
+
 export interface RoomSnapshot {
   code: string;
   mode: 'contexto' | 'scrabble' | 'quiz';
+  scrabbleVariant?: 'normal' | 'team';
   title: string;
   hostId: string;
   myPlayerId: string;
@@ -217,6 +322,7 @@ export interface RoomSnapshot {
     }>;
     winnerName: string | null;
   };
+  scrabbleTeam?: ScrabbleTeamView;
   quiz?: {
     quizTitle: string;
     topic: string;

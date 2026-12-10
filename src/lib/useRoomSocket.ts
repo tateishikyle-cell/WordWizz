@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ActiveRoomSession, RoomSnapshot } from '../types';
 
-export function useRoomSocket(session: ActiveRoomSession | null) {
+export function useRoomSocket(session: ActiveRoomSession | null, authToken?: string | null) {
   const [roomState, setRoomState] = useState<RoomSnapshot | null>(session?.initialState ?? null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [connected, setConnected] = useState(false);
@@ -36,6 +36,7 @@ export function useRoomSocket(session: ActiveRoomSession | null) {
             code: session.code,
             playerId: session.playerId,
             token: session.playerToken,
+            authToken: authToken || undefined,
           })
         );
       };
@@ -77,7 +78,7 @@ export function useRoomSocket(session: ActiveRoomSession | null) {
         wsRef.current = null;
       }
     };
-  }, [session?.code, session?.playerId, session?.playerToken]);
+  }, [session?.code, session?.playerId, session?.playerToken, authToken]);
 
   const sendAction = useCallback((type: string, payload?: Record<string, unknown>) => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {

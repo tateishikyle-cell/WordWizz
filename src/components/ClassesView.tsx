@@ -9,11 +9,13 @@ import {
   FileText,
   GraduationCap,
   HelpCircle,
+  Megaphone,
   MessageSquare,
   Plus,
   Puzzle,
   Search,
   Sparkles,
+  Trash2,
   Users,
   X,
 } from 'lucide-react';
@@ -39,10 +41,10 @@ interface ClassesViewProps {
 }
 
 const LOGO_COLORS: Array<{ id: ClassRecord['logoColor']; label: string; cls: string }> = [
-  { id: 'blue', label: 'Royal Blue', cls: 'bg-[#3B6FF5] text-white' },
-  { id: 'amber', label: 'Sunny Yellow', cls: 'bg-[#FACC15] text-slate-900' },
-  { id: 'coral', label: 'Coral Orange', cls: 'bg-[#FB7150] text-white' },
-  { id: 'emerald', label: 'Emerald', cls: 'bg-emerald-600 text-white' },
+  { id: 'blue', label: 'Winter Blue', cls: 'bg-[#2563EB] text-white' },
+  { id: 'amber', label: 'Warm Gold', cls: 'bg-[#E5AD40] text-slate-900' },
+  { id: 'coral', label: 'Holly Crimson', cls: 'bg-[#B91C1C] text-white' },
+  { id: 'emerald', label: 'Evergreen', cls: 'bg-[#2E6F40] text-white' },
   { id: 'violet', label: 'Indigo', cls: 'bg-indigo-600 text-white' },
 ];
 
@@ -76,6 +78,7 @@ export function ClassesView({
   onOpenAccountModal,
 }: ClassesViewProps) {
   const [teachers, setTeachers] = useState<TeacherDirectoryEntry[]>([]);
+  const [allClasses, setAllClasses] = useState<ClassRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [joinCodeInput, setJoinCodeInput] = useState('');
@@ -86,6 +89,13 @@ export function ClassesView({
   const [selectedClass, setSelectedClass] = useState<ClassRecord | null>(null);
   const [assignments, setAssignments] = useState<AssignmentRecord[]>([]);
   const [loadingAssignments, setLoadingAssignments] = useState(false);
+  const [confirmDeleteClassId, setConfirmDeleteClassId] = useState<string | null>(null);
+  const [deletingClass, setDeletingClass] = useState(false);
+  const [confirmDeleteAssignmentId, setConfirmDeleteAssignmentId] = useState<string | null>(null);
+  const [deletingAssignment, setDeletingAssignment] = useState(false);
+  const [showClassBroadcast, setShowClassBroadcast] = useState(false);
+  const [classBroadcastBody, setClassBroadcastBody] = useState('');
+  const [sendingClassBroadcast, setSendingClassBroadcast] = useState(false);
 
   // Teacher create class form
   const [showCreateClass, setShowCreateClass] = useState(false);
@@ -152,6 +162,7 @@ export function ClassesView({
       const data = (await res.json()) as { teachers?: TeacherDirectoryEntry[]; classes?: ClassRecord[] };
       if (res.ok && data.teachers) {
         setTeachers(data.teachers);
+        setAllClasses(data.classes || []);
         if (selectedClass && data.classes) {
           const updated = data.classes.find((c) => c.id === selectedClass.id);
           if (updated) setSelectedClass(updated);
@@ -186,13 +197,12 @@ export function ClassesView({
       setSelectedClass(null);
       return;
     }
-    const allClasses = teachers.flatMap((t) => t.classes);
     const match = allClasses.find((c) => c.id === selectedClassId);
     if (match && selectedClass?.id !== match.id) {
       setSelectedClass(match);
       loadAssignments(match.id);
     }
-  }, [selectedClassId, teachers]);
+  }, [selectedClassId, allClasses]);
 
   const loadAssignments = async (classId: string) => {
     setLoadingAssignments(true);
@@ -221,8 +231,8 @@ export function ClassesView({
     setDirectoryError(null);
     setDirectoryMessage(null);
 
-    if (!authUser || !authToken || authUser.role !== 'student') {
-      setDirectoryError('Make or sign in to a Student account first to join a class.');
+    if (!authUser || !authToken || (authUser.role !== 'student' && authUser.role !== 'admin')) {
+      setDirectoryError('Make or sign in to a Student or Admin account first to join a class.');
       onOpenAccountModal();
       return;
     }
@@ -242,12 +252,102 @@ export function ClassesView({
         return;
       }
       setJoinCodeInput('');
-      setDirectoryMessage(`Joined ${data.className || 'class'}! Open the class below to see essays and puzzles.`);
+      setDirectoryMessage(`Entered ${data.className || 'class'}! Open the class below or from your top tabs.`);
       playTone('chime');
       await fetchDirectory();
       onClassesChanged?.();
     } catch {
       setDirectoryError('Network error while joining class.');
+    }
+  };
+
+  const handleDeleteClass = async (classId: string) => {
+    if (!authToken) return;
+    setDeletingClass(true);
+    setDirectoryError(null);
+    try {
+      const res = await fetch(`/api/classes/${classId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setDirectoryError(data.error || 'Could not delete class.');
+        return;
+      }
+      setConfirmDeleteClassId(null);
+      if (selectedClass?.id === classId) {
+        setSelectedClass(null);
+        onSelectClassId?.(null);
+      }
+      setDirectoryMessage('Class deleted.');
+      playTone('chime');
+      await fetchDirectory();
+      onClassesChanged?.();
+    } catch {
+      setDirectoryError('Network error while deleting class.');
+    } finally {
+      setDeletingClass(false);
+    }
+  };
+
+  const handleDeleteAssignment = async (assignmentId: string) => {
+    if (!authToken || !selectedClass) return;
+    setDeletingAssignment(true);
+    setDirectoryError(null);
+    try {
+      const res = await fetch(`/api/assignments/${assignmentId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setDirectoryError(data.error || 'Could not delete assignment.');
+        return;
+      }
+      setConfirmDeleteAssignmentId(null);
+      setDirectoryMessage('Assignment deleted.');
+      playTone('chime');
+      await loadAssignments(selectedClass.id);
+    } catch {
+      setDirectoryError('Network error while deleting assignment.');
+    } finally {
+      setDeletingAssignment(false);
+    }
+  };
+
+  const handleSendClassBroadcast = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!authToken || !selectedClass || !classBroadcastBody.trim()) return;
+    setSendingClassBroadcast(true);
+    setDirectoryError(null);
+    setDirectoryMessage(null);
+    try {
+      const res = await fetch('/api/admin/broadcast', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          scope: 'class',
+          classId: selectedClass.id,
+          body: classBroadcastBody.trim(),
+        }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setDirectoryError(data.error || 'Could not send class broadcast.');
+        return;
+      }
+      setClassBroadcastBody('');
+      setShowClassBroadcast(false);
+      setDirectoryMessage(`Broadcast posted to ${selectedClass.name}.`);
+      playTone('chime');
+    } catch {
+      setDirectoryError('Network error while broadcasting to class.');
+    } finally {
+      setSendingClassBroadcast(false);
     }
   };
 
@@ -327,7 +427,7 @@ export function ClassesView({
   };
 
   const openEssayWriter = (asg: AssignmentRecord) => {
-    if (!authUser || authUser.role !== 'student') {
+    if (!authUser || (authUser.role !== 'student' && authUser.role !== 'admin')) {
       onOpenAccountModal();
       return;
     }
@@ -368,7 +468,7 @@ export function ClassesView({
   };
 
   const openPuzzleRunner = async (asg: AssignmentRecord) => {
-    if (!authUser || authUser.role !== 'student') {
+    if (!authUser || (authUser.role !== 'student' && authUser.role !== 'admin')) {
       onOpenAccountModal();
       return;
     }
@@ -566,14 +666,14 @@ export function ClassesView({
             setSelectedClass(null);
             onSelectClassId?.(null);
           }}
-          className="inline-flex items-center gap-1.5 text-sm font-bold text-[#3B6FF5] hover:underline"
+          className="inline-flex items-center gap-1.5 text-sm font-bold text-[#2563EB] hover:underline"
         >
           <ArrowLeft className="w-4 h-4" />
           <span>Back to Teachers &amp; Classes</span>
         </button>
 
         {/* Class Hero Card */}
-        <section className="bg-white border-2 border-slate-200 rounded-2xl p-6 flex flex-col md:flex-row md:items-center justify-between gap-5">
+        <section className="bg-[#FFFDF9] border-2 border-[#E5DFD3] rounded-2xl p-6 flex flex-col md:flex-row md:items-center justify-between gap-5 shadow-xs">
           <div className="flex items-center gap-4">
             <div
               className={`w-16 h-16 rounded-2xl flex flex-col items-center justify-center font-extrabold shrink-0 shadow-xs ${getLogoBadgeClass(
@@ -599,15 +699,23 @@ export function ClassesView({
             {selectedClass.joined ? (
               <span className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-full">
                 <CheckCircle2 className="w-4 h-4" />
-                <span>Enrolled Student</span>
+                <span>{authUser?.role === 'admin' ? 'Entered Class' : 'Enrolled Student'}</span>
               </span>
             ) : !isEducator ? (
               <button
                 type="button"
                 onClick={() => handleJoinClass({ classId: selectedClass.id })}
-                className="px-5 py-2.5 text-sm font-bold text-white bg-[#3B6FF5] hover:bg-[#2E5CE0] rounded-full"
+                className="px-5 py-2.5 text-sm font-bold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-full"
               >
                 Join This Class
+              </button>
+            ) : authUser?.role === 'admin' ? (
+              <button
+                type="button"
+                onClick={() => handleJoinClass({ classId: selectedClass.id })}
+                className="px-5 py-2.5 text-sm font-bold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-full"
+              >
+                Enter / Pin Class
               </button>
             ) : null}
 
@@ -615,37 +723,126 @@ export function ClassesView({
               <button
                 type="button"
                 onClick={() => onOpenClassChat(selectedClass.id)}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-bold text-[#3B6FF5] bg-[#EEF4FF] hover:bg-[#DCE7FE] rounded-full"
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-bold text-[#2563EB] bg-[#EEF4FF] hover:bg-[#DCE7FE] rounded-full"
               >
                 <MessageSquare className="w-4 h-4" />
                 <span>Class Chat</span>
               </button>
             )}
 
-            {canManageSelectedClass && (
+            {authUser?.role === 'admin' && (
               <button
                 type="button"
-                onClick={() => setShowCreateAssignment((v) => !v)}
-                className="inline-flex items-center gap-1.5 px-5 py-2.5 text-sm font-bold text-slate-900 bg-[#FDE047] hover:bg-[#FACC15] rounded-full"
+                onClick={() => setShowClassBroadcast((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-bold text-white bg-[#B91C1C] hover:bg-[#991B1B] rounded-full"
               >
-                <Plus className="w-4 h-4" />
-                <span>Post Assignment</span>
+                <Megaphone className="w-4 h-4" />
+                <span>Broadcast to Class</span>
               </button>
+            )}
+
+            {canManageSelectedClass && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowCreateAssignment((v) => !v)}
+                  className="inline-flex items-center gap-1.5 px-5 py-2.5 text-sm font-bold text-slate-900 bg-[#E5AD40] hover:bg-[#D4982A] rounded-full"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Post Assignment</span>
+                </button>
+
+                {confirmDeleteClassId === selectedClass.id ? (
+                  <div className="inline-flex items-center gap-1.5 bg-red-50 border border-red-200 rounded-full px-3 py-1">
+                    <button
+                      type="button"
+                      disabled={deletingClass}
+                      onClick={() => handleDeleteClass(selectedClass.id)}
+                      className="text-xs font-bold text-red-700 hover:text-red-900"
+                    >
+                      {deletingClass ? 'Deleting…' : 'Confirm Delete'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteClassId(null)}
+                      className="text-xs font-semibold text-slate-600 hover:text-slate-900"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteClassId(selectedClass.id)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-bold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-full"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete Class</span>
+                  </button>
+                )}
+              </>
             )}
           </div>
         </section>
 
+        {directoryMessage && (
+          <p className="text-sm font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-2.5">
+            {directoryMessage}
+          </p>
+        )}
         {directoryError && (
-          <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl px-4 py-2.5">
+          <p className="text-sm font-medium text-red-700 bg-red-50 border border-red-200 rounded-xl px-4 py-2.5">
             {directoryError}
           </p>
+        )}
+
+        {/* Admin Direct Class Broadcast Composer */}
+        {authUser?.role === 'admin' && showClassBroadcast && (
+          <form
+            onSubmit={handleSendClassBroadcast}
+            className="bg-[#FFFDF9] border-2 border-[#B91C1C] rounded-2xl p-5 space-y-3 shadow-xs"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Megaphone className="w-4 h-4 text-[#B91C1C]" />
+                <h2 className="text-base font-extrabold text-slate-900">
+                  Broadcast to {selectedClass.name}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowClassBroadcast(false)}
+                className="text-xs font-semibold text-slate-500 hover:text-slate-900"
+              >
+                Cancel
+              </button>
+            </div>
+            <textarea
+              rows={3}
+              value={classBroadcastBody}
+              onChange={(e) => setClassBroadcastBody(e.target.value)}
+              placeholder={`Write an unrestricted announcement for ${selectedClass.name}…`}
+              required
+              className="w-full px-3.5 py-2.5 text-sm bg-[#FAF7F0] border border-[#E5DFD3] rounded-xl focus:outline-none focus:border-[#B91C1C]"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="submit"
+                disabled={sendingClassBroadcast || !classBroadcastBody.trim()}
+                className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-bold text-white bg-[#B91C1C] hover:bg-[#991B1B] rounded-full disabled:opacity-60"
+              >
+                <Megaphone className="w-3.5 h-3.5" />
+                <span>{sendingClassBroadcast ? 'Sending…' : 'Send Class Broadcast'}</span>
+              </button>
+            </div>
+          </form>
         )}
 
         {/* Teacher Post Assignment Form */}
         {canManageSelectedClass && showCreateAssignment && (
           <form
             onSubmit={handleCreateAssignment}
-            className="bg-white border-2 border-[#3B6FF5] rounded-2xl p-6 space-y-4"
+            className="bg-[#FFFDF9] border-2 border-[#2563EB] rounded-2xl p-6 space-y-4"
           >
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-extrabold text-slate-900">New Class Assignment</h2>
@@ -667,7 +864,7 @@ export function ClassesView({
                   onChange={(e) => setAsgTitle(e.target.value)}
                   placeholder="e.g. Descriptive Essay: City at Dawn"
                   required
-                  className="w-full px-3.5 py-2 text-sm bg-[#F4F7FC] border border-slate-300 rounded-xl"
+                  className="w-full px-3.5 py-2 text-sm bg-[#FAF7F0] border border-[#E5DFD3] rounded-xl"
                 />
               </div>
               <div>
@@ -782,22 +979,22 @@ export function ClassesView({
                 const isEssay = asg.kind === 'essay';
                 const sub = asg.mySubmission;
                 return (
-                  <article
+                    <article
                     key={asg.id}
                     className={`rounded-2xl border-2 p-3 flex flex-col justify-between gap-3 ${
                       isEssay
-                        ? 'border-[#FCD34D] bg-[#FEFCE8]'
-                        : 'border-[#FB7150] bg-[#FFF5F2]'
+                        ? 'border-[#E5AD40] bg-[#FEFCE8]'
+                        : 'border-[#B91C1C]/40 bg-[#FFF5F5]'
                     }`}
                   >
-                    <div className="bg-white rounded-xl p-5 flex-1 flex flex-col justify-between gap-4">
+                    <div className="bg-[#FFFDF9] rounded-xl p-5 flex-1 flex flex-col justify-between gap-4">
                       <div>
                         <div className="flex items-center justify-between gap-2">
                           <span
                             className={`inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-1 rounded-full ${
                               isEssay
                                 ? 'bg-[#FEF3C7] text-[#B45309]'
-                                : 'bg-[#FFE4DE] text-[#C2410C]'
+                                : 'bg-[#FEE2E2] text-[#B91C1C]'
                             }`}
                           >
                             {isEssay ? <FileText className="w-3.5 h-3.5" /> : <Puzzle className="w-3.5 h-3.5" />}
@@ -841,7 +1038,7 @@ export function ClassesView({
                           <button
                             type="button"
                             onClick={() => openEssayWriter(asg)}
-                            className="flex-1 py-2.5 px-4 text-xs font-bold text-white bg-[#3B6FF5] hover:bg-[#2E5CE0] rounded-full"
+                            className="flex-1 py-2.5 px-4 text-xs font-bold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-full"
                           >
                             {sub ? 'Edit / View Essay' : 'Write Essay'}
                           </button>
@@ -849,20 +1046,50 @@ export function ClassesView({
                           <button
                             type="button"
                             onClick={() => openPuzzleRunner(asg)}
-                            className="flex-1 py-2.5 px-4 text-xs font-bold text-white bg-[#3B6FF5] hover:bg-[#2E5CE0] rounded-full"
+                            className="flex-1 py-2.5 px-4 text-xs font-bold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-full"
                           >
                             {sub ? 'Replay Puzzle' : 'Start & Submit Puzzle'}
                           </button>
                         )}
 
                         {canManageSelectedClass && (
-                          <button
-                            type="button"
-                            onClick={() => openSubmissionsReview(asg)}
-                            className="py-2.5 px-4 text-xs font-bold text-slate-900 bg-[#FDE047] hover:bg-[#FACC15] rounded-full"
-                          >
-                            Grade Work
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openSubmissionsReview(asg)}
+                              className="py-2.5 px-4 text-xs font-bold text-slate-900 bg-[#E5AD40] hover:bg-[#D4982A] rounded-full"
+                            >
+                              Grade Work
+                            </button>
+                            {confirmDeleteAssignmentId === asg.id ? (
+                              <div className="inline-flex items-center gap-1.5 bg-red-50 border border-red-200 rounded-full px-2.5 py-1">
+                                <button
+                                  type="button"
+                                  disabled={deletingAssignment}
+                                  onClick={() => handleDeleteAssignment(asg.id)}
+                                  className="text-[11px] font-bold text-red-700 hover:text-red-900"
+                                >
+                                  {deletingAssignment ? 'Deleting…' : 'Confirm'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteAssignmentId(null)}
+                                  className="text-[11px] font-semibold text-slate-600"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteAssignmentId(asg.id)}
+                                title="Delete Assignment"
+                                className="p-2 text-slate-500 hover:text-red-600 rounded-full hover:bg-red-50"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </>
                         )}
                       </div>
                     </div>
@@ -1442,6 +1669,99 @@ export function ClassesView({
         </form>
       )}
 
+      {/* Admin Own & Entered Classes Section */}
+      {authUser?.role === 'admin' && (() => {
+        const adminClasses = allClasses.filter(
+          (c) => c.teacherId === authUser.id || c.joined
+        );
+        if (adminClasses.length === 0) return null;
+        return (
+          <section className="bg-[#FFFDF9] border-2 border-[#B91C1C]/40 rounded-2xl p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5DFD3] pb-3">
+              <div>
+                <h2 className="text-lg font-extrabold text-slate-900">My Admin Classes</h2>
+                <p className="text-xs text-slate-500">
+                  Classes you created or entered — pinned directly to your top navigation tabs.
+                </p>
+              </div>
+              <span className="text-xs font-bold text-[#B91C1C]">
+                {adminClasses.length} {adminClasses.length === 1 ? 'class' : 'classes'}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {adminClasses.map((cls) => {
+                const BadgeIcon = getLogoIconComponent(cls.logoIcon);
+                return (
+                  <article
+                    key={cls.id}
+                    className="rounded-2xl border border-[#E5DFD3] bg-[#FFF5F5]/70 p-4 flex flex-col justify-between gap-3"
+                  >
+                    <div className="flex items-start gap-3">
+                      <div
+                        className={`w-11 h-11 rounded-xl flex flex-col items-center justify-center font-extrabold shrink-0 ${getLogoBadgeClass(
+                          cls.logoColor
+                        )}`}
+                      >
+                        <BadgeIcon className="w-4 h-4" />
+                        <span className="text-[10px] tracking-wider">{cls.logoText}</span>
+                      </div>
+                      <div className="min-w-0">
+                        <h3 className="font-extrabold text-slate-900 text-base leading-snug truncate">
+                          {cls.name}
+                        </h3>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          {cls.teacherName} · {cls.memberCount} members ·{' '}
+                          <span className="font-mono-num font-bold">{cls.joinCode}</span>
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#E5DFD3]">
+                      <button
+                        type="button"
+                        onClick={() => openClassWorkspace(cls)}
+                        className="flex-1 py-2 px-3 text-xs font-bold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-full"
+                      >
+                        Open My Class
+                      </button>
+                      {onOpenClassChat && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenClassChat(cls.id)}
+                          className="p-2 text-[#2563EB] bg-[#EEF4FF] hover:bg-[#DCE7FE] rounded-full"
+                          title="Class Chat"
+                        >
+                          <MessageSquare className="w-4 h-4" />
+                        </button>
+                      )}
+                      {confirmDeleteClassId === cls.id ? (
+                        <button
+                          type="button"
+                          disabled={deletingClass}
+                          onClick={() => handleDeleteClass(cls.id)}
+                          className="px-3 py-1.5 text-xs font-bold text-white bg-red-600 rounded-full"
+                        >
+                          Confirm
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteClassId(cls.id)}
+                          className="p-2 text-slate-500 hover:text-red-600 rounded-full hover:bg-red-50"
+                          title="Delete Class"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+        );
+      })()}
+
       {/* Search Bar */}
       <div className="relative">
         <Search className="w-4 h-4 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2" />
@@ -1450,7 +1770,7 @@ export function ClassesView({
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           placeholder="Search teachers or classes by name or code…"
-          className="w-full pl-11 pr-4 py-2.5 text-sm bg-white border border-slate-200 rounded-full focus:outline-none focus:border-[#3B6FF5]"
+          className="w-full pl-11 pr-4 py-2.5 text-sm bg-[#FFFDF9] border border-[#E5DFD3] rounded-full focus:outline-none focus:border-[#2563EB]"
         />
       </div>
 
@@ -1458,11 +1778,11 @@ export function ClassesView({
       {loading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           {[1, 2].map((i) => (
-            <div key={i} className="bg-white border border-slate-200 rounded-2xl h-44 animate-pulse" />
+            <div key={i} className="bg-[#FFFDF9] border border-[#E5DFD3] rounded-2xl h-44 animate-pulse" />
           ))}
         </div>
       ) : filteredTeachers.length === 0 ? (
-        <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center text-sm text-slate-600">
+        <div className="bg-[#FFFDF9] border border-[#E5DFD3] rounded-2xl p-10 text-center text-sm text-slate-600">
           {searchQuery.trim()
             ? 'No matching teachers or classes found.'
             : 'No teachers or classes exist yet. Teachers can sign in to create the first class.'}
@@ -1472,11 +1792,11 @@ export function ClassesView({
           {filteredTeachers.map((teacher) => (
             <section
               key={teacher.id}
-              className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4"
+              className="bg-[#FFFDF9] border border-[#E5DFD3] rounded-2xl p-6 space-y-4"
             >
               <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-3">
                 <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-full bg-[#EEF4FF] text-[#3B6FF5] flex items-center justify-center">
+                  <div className="w-10 h-10 rounded-full bg-[#EEF4FF] text-[#2563EB] flex items-center justify-center">
                     <GraduationCap className="w-5 h-5" />
                   </div>
                   <div>
@@ -1500,9 +1820,9 @@ export function ClassesView({
                     return (
                       <article
                         key={cls.id}
-                        className="rounded-2xl border-2 border-[#FCD34D] bg-[#FEFCE8] p-2.5 flex flex-col justify-between gap-2.5"
+                        className="rounded-2xl border-2 border-[#E5AD40] bg-[#FEFCE8] p-2.5 flex flex-col justify-between gap-2.5"
                       >
-                        <div className="bg-white rounded-xl p-4 flex-1 flex flex-col justify-between gap-3">
+                        <div className="bg-[#FFFDF9] rounded-xl p-4 flex-1 flex flex-col justify-between gap-3">
                           <div className="flex items-start gap-3">
                             <div
                               className={`w-12 h-12 rounded-xl flex flex-col items-center justify-center font-extrabold shrink-0 ${getLogoBadgeClass(
@@ -1529,27 +1849,48 @@ export function ClassesView({
                             <p className="text-xs text-slate-600 leading-relaxed">{cls.description}</p>
                           )}
 
-                          <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
+                          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
                             <button
                               type="button"
                               onClick={() => openClassWorkspace(cls)}
-                              className="flex-1 py-2 px-3 text-xs font-bold text-white bg-[#3B6FF5] hover:bg-[#2E5CE0] rounded-full"
+                              className="flex-1 py-2 px-3 text-xs font-bold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-full"
                             >
                               Open Assignments
                             </button>
-                            {!cls.joined && !isEducator && (
+                            {!cls.joined && (!isEducator || authUser?.role === 'admin') && (
                               <button
                                 type="button"
                                 onClick={() => handleJoinClass({ classId: cls.id })}
-                                className="py-2 px-3.5 text-xs font-bold text-slate-900 bg-[#FDE047] hover:bg-[#FACC15] rounded-full"
+                                className="py-2 px-3.5 text-xs font-bold text-slate-900 bg-[#E5AD40] hover:bg-[#D4982A] rounded-full"
                               >
-                                Join
+                                {authUser?.role === 'admin' ? 'Enter' : 'Join'}
                               </button>
                             )}
                             {cls.joined && (
                               <span className="px-2.5 py-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 rounded-full">
                                 Joined
                               </span>
+                            )}
+                            {authUser?.role === 'admin' && (
+                              confirmDeleteClassId === cls.id ? (
+                                <button
+                                  type="button"
+                                  disabled={deletingClass}
+                                  onClick={() => handleDeleteClass(cls.id)}
+                                  className="px-2.5 py-1.5 text-[11px] font-bold text-white bg-red-600 rounded-full"
+                                >
+                                  Confirm
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteClassId(cls.id)}
+                                  className="p-1.5 text-slate-500 hover:text-red-600 rounded-full hover:bg-red-50"
+                                  title="Delete Class"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )
                             )}
                           </div>
                         </div>
@@ -1564,8 +1905,8 @@ export function ClassesView({
       )}
 
       {/* Helpful tip */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-4 flex items-center gap-3 text-xs text-slate-600">
-        <HelpCircle className="w-4 h-4 text-[#3B6FF5] shrink-0" />
+      <div className="bg-[#FFFDF9] border border-[#E5DFD3] rounded-2xl p-4 flex items-center gap-3 text-xs text-slate-600">
+        <HelpCircle className="w-4 h-4 text-[#2563EB] shrink-0" />
         <span>
           Only Teacher accounts and their classes appear here. Students can join with one click after creating a student account.
         </span>

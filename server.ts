@@ -34,6 +34,7 @@ import {
 } from './server/rooms.ts';
 import {
   applyPlacementsToBoard,
+  createCustomTile,
   createEmptyBoard,
   createTileBag,
   drawTiles,
@@ -271,7 +272,8 @@ app.post('/api/auth/student-login', (req, res) => {
 // --- TEACHER DIRECTORY & CLASSES (TEACHERS ONLY, NEVER ADMINS) ---
 
 app.get('/api/directory/teachers', (req: AuthenticatedRequest, res) => {
-  const studentId = req.authUser?.role === 'student' ? req.authUser.id : null;
+  const memberId =
+    req.authUser?.role === 'student' || req.authUser?.role === 'admin' ? req.authUser.id : null;
   const teacherRows = db
     .prepare(
       `SELECT id, name, email, created_at
@@ -291,10 +293,10 @@ app.get('/api/directory/teachers', (req: AuthenticatedRequest, res) => {
     .all() as Array<Record<string, unknown>>;
 
   const joinedSet = new Set<string>();
-  if (studentId) {
+  if (memberId) {
     const memberships = db
       .prepare('SELECT class_id FROM class_members WHERE student_id = ?')
-      .all(studentId) as Array<{ class_id: string }>;
+      .all(memberId) as Array<{ class_id: string }>;
     for (const m of memberships) joinedSet.add(m.class_id);
   }
 
@@ -309,7 +311,7 @@ app.get('/api/directory/teachers', (req: AuthenticatedRequest, res) => {
     joinCode: String(c.join_code),
     description: String(c.description ?? ''),
     memberCount: Number(c.member_count ?? 0),
-    joined: joinedSet.has(String(c.id)),
+    joined: joinedSet.has(String(c.id)) || (memberId !== null && String(c.teacher_id) === memberId),
     createdAt: Number(c.created_at),
   }));
 
@@ -371,7 +373,11 @@ app.post('/api/classes', requireTeacher, (req: AuthenticatedRequest, res) => {
   });
 });
 
-app.post('/api/classes/join', requireStudent, (req: AuthenticatedRequest, res) => {
+app.post('/api/classes/join', (req: AuthenticatedRequest, res) => {
+  if (!req.authUser || (req.authUser.role !== 'student' && req.authUser.role !== 'admin')) {
+    res.status(401).json({ error: 'Sign in with a student or admin account to join a class.' });
+    return;
+  }
   const classId = req.body?.classId ? String(req.body.classId) : null;
   const joinCode = req.body?.joinCode ? String(req.body.joinCode).trim().toUpperCase() : null;
 
@@ -391,9 +397,83 @@ app.post('/api/classes/join', requireStudent, (req: AuthenticatedRequest, res) =
   db.prepare(
     `INSERT OR IGNORE INTO class_members (class_id, student_id, student_name, joined_at)
      VALUES (?, ?, ?, ?)`
-  ).run(row.id, req.authUser!.id, req.authUser!.name, Date.now());
+  ).run(row.id, req.authUser.id, req.authUser.name, Date.now());
 
   res.json({ joined: true, classId: row.id, className: row.name });
+});
+
+function deleteClassCascade(classId: string) {
+  const tx = db.transaction(() => {
+    db.prepare(
+      `DELETE FROM submissions
+       WHERE assignment_id IN (SELECT id FROM assignments WHERE class_id = ?)`
+    ).run(classId);
+    db.prepare('DELETE FROM assignments WHERE class_id = ?').run(classId);
+    db.prepare('DELETE FROM class_members WHERE class_id = ?').run(classId);
+    db.prepare(`DELETE FROM messages WHERE channel_type = 'class' AND class_id = ?`).run(classId);
+    db.prepare('DELETE FROM classes WHERE id = ?').run(classId);
+  });
+  tx();
+}
+
+app.delete('/api/classes/:classId', requireTeacher, (req: AuthenticatedRequest, res) => {
+  const classId = String(req.params.classId);
+  const classRow = db.prepare('SELECT id, teacher_id FROM classes WHERE id = ?').get(classId) as
+    | { id: string; teacher_id: string }
+    | undefined;
+  if (!classRow) {
+    res.status(404).json({ error: 'Class not found.' });
+    return;
+  }
+  if (req.authUser!.role !== 'admin' && classRow.teacher_id !== req.authUser!.id) {
+    res.status(403).json({ error: 'Only an admin or the class teacher can delete this class.' });
+    return;
+  }
+  deleteClassCascade(classRow.id);
+  res.json({ deleted: true, classId: classRow.id });
+});
+
+app.get('/api/admin/classes', requireAdmin, (req: AuthenticatedRequest, res) => {
+  const adminId = req.authUser!.id;
+  const rows = db
+    .prepare(
+      `SELECT c.*,
+              (SELECT COUNT(*) FROM class_members cm WHERE cm.class_id = c.id) as member_count,
+              (SELECT COUNT(*) FROM assignments a WHERE a.class_id = c.id) as assignment_count,
+              EXISTS(SELECT 1 FROM class_members cm2 WHERE cm2.class_id = c.id AND cm2.student_id = ?) as admin_joined
+       FROM classes c
+       ORDER BY c.created_at DESC`
+    )
+    .all(adminId) as Array<Record<string, unknown>>;
+
+  res.json({
+    classes: rows.map((c) => ({
+      id: String(c.id),
+      teacherId: String(c.teacher_id),
+      teacherName: String(c.teacher_name),
+      name: String(c.name),
+      logoText: String(c.logo_text),
+      logoColor: String(c.logo_color),
+      logoIcon: String(c.logo_icon),
+      joinCode: String(c.join_code),
+      description: String(c.description ?? ''),
+      memberCount: Number(c.member_count ?? 0),
+      assignmentCount: Number(c.assignment_count ?? 0),
+      joined: Boolean(c.admin_joined) || String(c.teacher_id) === adminId,
+      createdAt: Number(c.created_at),
+    })),
+  });
+});
+
+app.delete('/api/admin/classes/:classId', requireAdmin, (req, res) => {
+  const classId = String(req.params.classId);
+  const classRow = db.prepare('SELECT id FROM classes WHERE id = ?').get(classId) as { id: string } | undefined;
+  if (!classRow) {
+    res.status(404).json({ error: 'Class not found.' });
+    return;
+  }
+  deleteClassCascade(classRow.id);
+  res.json({ deleted: true, classId: classRow.id });
 });
 
 app.get('/api/classes/:classId/assignments', (req: AuthenticatedRequest, res) => {
@@ -402,13 +482,14 @@ app.get('/api/classes/:classId/assignments', (req: AuthenticatedRequest, res) =>
     .prepare('SELECT * FROM assignments WHERE class_id = ? ORDER BY created_at DESC')
     .all(classId) as Array<Record<string, unknown>>;
 
-  const studentId = req.authUser?.role === 'student' ? req.authUser.id : null;
+  const submitterId =
+    req.authUser?.role === 'student' || req.authUser?.role === 'admin' ? req.authUser.id : null;
   const assignments = rows.map((r) => {
     let mySubmission = null;
-    if (studentId) {
+    if (submitterId) {
       const sub = db
         .prepare('SELECT * FROM submissions WHERE assignment_id = ? AND student_id = ?')
-        .get(String(r.id), studentId) as Record<string, unknown> | undefined;
+        .get(String(r.id), submitterId) as Record<string, unknown> | undefined;
       if (sub) {
         mySubmission = {
           id: String(sub.id),
@@ -514,7 +595,28 @@ app.post('/api/classes/:classId/assignments', requireTeacher, (req: Authenticate
   });
 });
 
-app.post('/api/assignments/:assignmentId/submit', requireStudent, (req: AuthenticatedRequest, res) => {
+app.delete('/api/assignments/:assignmentId', requireTeacher, (req: AuthenticatedRequest, res) => {
+  const assignment = db
+    .prepare('SELECT id, teacher_id FROM assignments WHERE id = ?')
+    .get(req.params.assignmentId) as { id: string; teacher_id: string } | undefined;
+  if (!assignment) {
+    res.status(404).json({ error: 'Assignment not found.' });
+    return;
+  }
+  if (req.authUser!.role !== 'admin' && assignment.teacher_id !== req.authUser!.id) {
+    res.status(403).json({ error: 'Only an admin or the assigning teacher can delete this assignment.' });
+    return;
+  }
+  db.prepare('DELETE FROM submissions WHERE assignment_id = ?').run(assignment.id);
+  db.prepare('DELETE FROM assignments WHERE id = ?').run(assignment.id);
+  res.json({ deleted: true });
+});
+
+app.post('/api/assignments/:assignmentId/submit', (req: AuthenticatedRequest, res) => {
+  if (!req.authUser || (req.authUser.role !== 'student' && req.authUser.role !== 'admin')) {
+    res.status(401).json({ error: 'Sign in with a student or admin account to submit work.' });
+    return;
+  }
   const assignment = db.prepare('SELECT * FROM assignments WHERE id = ?').get(req.params.assignmentId) as
     | Record<string, unknown>
     | undefined;
@@ -666,14 +768,17 @@ function getUserClasses(authUser: NonNullable<AuthenticatedRequest['authUser']>)
       )
       .all(authUser.id) as Array<Record<string, unknown>>;
   }
+  // Admin: returns classes created by or entered by this admin for their personal TopBar tabs
   return db
     .prepare(
       `SELECT c.*,
               (SELECT COUNT(*) FROM class_members cm2 WHERE cm2.class_id = c.id) as member_count
        FROM classes c
+       WHERE c.teacher_id = ?
+          OR EXISTS (SELECT 1 FROM class_members cm WHERE cm.class_id = c.id AND cm.student_id = ?)
        ORDER BY c.created_at DESC`
     )
-    .all() as Array<Record<string, unknown>>;
+    .all(authUser.id, authUser.id) as Array<Record<string, unknown>>;
 }
 
 function canAccessClassMessages(authUser: NonNullable<AuthenticatedRequest['authUser']>, classId: string): boolean {
@@ -708,7 +813,7 @@ app.get('/api/my/classes', (req: AuthenticatedRequest, res) => {
       joinCode: String(c.join_code),
       description: String(c.description ?? ''),
       memberCount: Number(c.member_count ?? 0),
-      joined: req.authUser?.role === 'student' ? true : undefined,
+      joined: req.authUser?.role === 'student' || req.authUser?.role === 'admin' ? true : undefined,
       createdAt: Number(c.created_at),
     })),
   });
@@ -753,13 +858,14 @@ app.get('/api/my/assignments', (req: AuthenticatedRequest, res) => {
       .all() as Array<Record<string, unknown>>;
   }
 
-  const studentId = req.authUser.role === 'student' ? req.authUser.id : null;
+  const submitterId =
+    req.authUser.role === 'student' || req.authUser.role === 'admin' ? req.authUser.id : null;
   const assignments = rows.map((r) => {
     let mySubmission = null;
-    if (studentId) {
+    if (submitterId) {
       const sub = db
         .prepare('SELECT * FROM submissions WHERE assignment_id = ? AND student_id = ?')
-        .get(String(r.id), studentId) as Record<string, unknown> | undefined;
+        .get(String(r.id), submitterId) as Record<string, unknown> | undefined;
       if (sub) {
         mySubmission = {
           id: String(sub.id),
@@ -801,6 +907,104 @@ app.get('/api/my/assignments', (req: AuthenticatedRequest, res) => {
   res.json({ assignments });
 });
 
+app.get('/api/broadcasts/site', (_req, res) => {
+  const rows = db
+    .prepare(
+      `SELECT * FROM messages
+       WHERE channel_type = 'site'
+       ORDER BY created_at DESC
+       LIMIT 20`
+    )
+    .all() as Array<Record<string, unknown>>;
+
+  res.json({
+    broadcasts: rows.map((r) => ({
+      id: String(r.id),
+      channelType: 'site' as const,
+      classId: '',
+      senderId: String(r.sender_id),
+      senderName: String(r.sender_name),
+      senderRole: String(r.sender_role),
+      recipientId: '',
+      recipientName: 'Whole Site',
+      body: String(r.body),
+      isBroadcast: true,
+      createdAt: Number(r.created_at),
+    })),
+  });
+});
+
+app.post('/api/admin/broadcast', requireAdmin, (req: AuthenticatedRequest, res) => {
+  const scope = req.body?.scope === 'class' ? 'class' : 'site';
+  const body = String(req.body?.body ?? '').trim();
+  if (!body) {
+    res.status(400).json({ error: 'Broadcast message cannot be empty.' });
+    return;
+  }
+
+  const id = `msg-${crypto.randomBytes(6).toString('hex')}`;
+  const createdAt = Date.now();
+
+  if (scope === 'class') {
+    const classId = String(req.body?.classId ?? '').trim();
+    const classRow = db.prepare('SELECT id, name FROM classes WHERE id = ?').get(classId) as
+      | { id: string; name: string }
+      | undefined;
+    if (!classRow) {
+      res.status(404).json({ error: 'Select a valid class to broadcast to.' });
+      return;
+    }
+
+    db.prepare(
+      `INSERT INTO messages (id, channel_type, class_id, sender_id, sender_name, sender_role, recipient_id, recipient_name, body, is_broadcast, created_at)
+       VALUES (?, 'class', ?, ?, ?, 'admin', '', ?, ?, 1, ?)`
+    ).run(id, classRow.id, req.authUser!.id, req.authUser!.name, classRow.name, body, createdAt);
+
+    res.status(201).json({
+      message: {
+        id,
+        channelType: 'class',
+        classId: classRow.id,
+        senderId: req.authUser!.id,
+        senderName: req.authUser!.name,
+        senderRole: 'admin',
+        recipientId: '',
+        recipientName: classRow.name,
+        body,
+        isBroadcast: true,
+        createdAt,
+      },
+    });
+    return;
+  }
+
+  db.prepare(
+    `INSERT INTO messages (id, channel_type, class_id, sender_id, sender_name, sender_role, recipient_id, recipient_name, body, is_broadcast, created_at)
+     VALUES (?, 'site', '', ?, ?, 'admin', '', 'Whole Site', ?, 1, ?)`
+  ).run(id, req.authUser!.id, req.authUser!.name, body, createdAt);
+
+  res.status(201).json({
+    message: {
+      id,
+      channelType: 'site',
+      classId: '',
+      senderId: req.authUser!.id,
+      senderName: req.authUser!.name,
+      senderRole: 'admin',
+      recipientId: '',
+      recipientName: 'Whole Site',
+      body,
+      isBroadcast: true,
+      createdAt,
+    },
+  });
+});
+
+app.delete('/api/admin/messages/:id', requireAdmin, (req, res) => {
+  db.prepare('DELETE FROM messages WHERE id = ?').run(String(req.params.id));
+  res.json({ deleted: true });
+});
+
 app.get('/api/messages/threads', (req: AuthenticatedRequest, res) => {
   if (!req.authUser) {
     res.status(401).json({ error: 'Sign in to access messages.' });
@@ -808,10 +1012,14 @@ app.get('/api/messages/threads', (req: AuthenticatedRequest, res) => {
   }
 
   const user = req.authUser;
-  const classRows = getUserClasses(user);
+  const classRows =
+    user.role === 'admin'
+      ? (db.prepare('SELECT * FROM classes ORDER BY created_at DESC').all() as Array<Record<string, unknown>>)
+      : getUserClasses(user);
+
   const threads: Array<{
     id: string;
-    channelType: 'class' | 'dm';
+    channelType: 'class' | 'dm' | 'site';
     title: string;
     subtitle: string;
     classId?: string;
@@ -819,15 +1027,26 @@ app.get('/api/messages/threads', (req: AuthenticatedRequest, res) => {
     logoColor?: string;
     peerId?: string;
     peerRole?: 'student' | 'teacher' | 'admin';
-  }> = classRows.map((c) => ({
-    id: `class:${String(c.id)}`,
-    channelType: 'class',
-    title: String(c.name),
-    subtitle: `Class Chat · ${String(c.teacher_name)}`,
-    classId: String(c.id),
-    logoText: String(c.logo_text),
-    logoColor: String(c.logo_color),
-  }));
+  }> = [
+    {
+      id: 'site:broadcasts',
+      channelType: 'site',
+      title: 'Site-Wide Broadcasts',
+      subtitle:
+        user.role === 'admin'
+          ? 'Whole-Site Admin Broadcast (No Restrictions)'
+          : 'Announcements from Site Admins',
+    },
+    ...classRows.map((c) => ({
+      id: `class:${String(c.id)}`,
+      channelType: 'class' as const,
+      title: String(c.name),
+      subtitle: `Class Chat · ${String(c.teacher_name)}`,
+      classId: String(c.id),
+      logoText: String(c.logo_text),
+      logoColor: String(c.logo_color),
+    })),
+  ];
 
   const seenPeers = new Set<string>([user.id]);
   const addPeer = (peerId: string, name: string, role: 'student' | 'teacher' | 'admin', subtitle: string) => {
@@ -883,6 +1102,10 @@ app.get('/api/messages/threads', (req: AuthenticatedRequest, res) => {
       .prepare(`SELECT id, name FROM students ORDER BY name ASC`)
       .all() as Array<{ id: string; name: string }>;
     for (const s of students) addPeer(s.id, s.name, 'student', 'Student');
+    const admins = db
+      .prepare(`SELECT id, name FROM admins ORDER BY name ASC`)
+      .all() as Array<{ id: string; name: string }>;
+    for (const a of admins) addPeer(a.id, a.name, 'admin', 'Admin');
   }
 
   // Also include any historical DM peers
@@ -913,7 +1136,41 @@ app.get('/api/messages', (req: AuthenticatedRequest, res) => {
     return;
   }
 
-  const channelType = req.query.channelType === 'dm' ? 'dm' : 'class';
+  const channelType =
+    req.query.channelType === 'dm'
+      ? 'dm'
+      : req.query.channelType === 'site'
+        ? 'site'
+        : 'class';
+
+  if (channelType === 'site') {
+    const rows = db
+      .prepare(
+        `SELECT * FROM messages
+         WHERE channel_type = 'site'
+         ORDER BY created_at ASC
+         LIMIT 150`
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    res.json({
+      messages: rows.map((r) => ({
+        id: String(r.id),
+        channelType: 'site',
+        classId: '',
+        senderId: String(r.sender_id),
+        senderName: String(r.sender_name),
+        senderRole: String(r.sender_role),
+        recipientId: '',
+        recipientName: 'Whole Site',
+        body: String(r.body),
+        isBroadcast: true,
+        createdAt: Number(r.created_at),
+      })),
+    });
+    return;
+  }
+
   if (channelType === 'class') {
     const classId = String(req.query.classId ?? '').trim();
     if (!classId || !canAccessClassMessages(req.authUser, classId)) {
@@ -940,6 +1197,7 @@ app.get('/api/messages', (req: AuthenticatedRequest, res) => {
         recipientId: '',
         recipientName: '',
         body: String(r.body),
+        isBroadcast: Boolean(r.is_broadcast),
         createdAt: Number(r.created_at),
       })),
     });
@@ -972,6 +1230,7 @@ app.get('/api/messages', (req: AuthenticatedRequest, res) => {
       recipientId: String(r.recipient_id),
       recipientName: String(r.recipient_name),
       body: String(r.body),
+      isBroadcast: Boolean(r.is_broadcast),
       createdAt: Number(r.created_at),
     })),
   });
@@ -983,8 +1242,15 @@ app.post('/api/messages', (req: AuthenticatedRequest, res) => {
     return;
   }
 
-  const channelType = req.body?.channelType === 'dm' ? 'dm' : 'class';
-  const body = String(req.body?.body ?? '').trim().slice(0, 2000);
+  const isAdminUser = req.authUser.role === 'admin';
+  const channelType =
+    req.body?.channelType === 'dm'
+      ? 'dm'
+      : req.body?.channelType === 'site'
+        ? 'site'
+        : 'class';
+  const rawBody = String(req.body?.body ?? '').trim();
+  const body = isAdminUser ? rawBody : rawBody.slice(0, 2000);
   if (!body) {
     res.status(400).json({ error: 'Message cannot be empty.' });
     return;
@@ -993,17 +1259,46 @@ app.post('/api/messages', (req: AuthenticatedRequest, res) => {
   const id = `msg-${crypto.randomBytes(6).toString('hex')}`;
   const createdAt = Date.now();
 
+  if (channelType === 'site') {
+    if (!isAdminUser) {
+      res.status(403).json({ error: 'Only admins can broadcast messages across the whole site.' });
+      return;
+    }
+    db.prepare(
+      `INSERT INTO messages (id, channel_type, class_id, sender_id, sender_name, sender_role, recipient_id, recipient_name, body, is_broadcast, created_at)
+       VALUES (?, 'site', '', ?, ?, 'admin', '', 'Whole Site', ?, 1, ?)`
+    ).run(id, req.authUser.id, req.authUser.name, body, createdAt);
+
+    res.status(201).json({
+      message: {
+        id,
+        channelType: 'site',
+        classId: '',
+        senderId: req.authUser.id,
+        senderName: req.authUser.name,
+        senderRole: 'admin',
+        recipientId: '',
+        recipientName: 'Whole Site',
+        body,
+        isBroadcast: true,
+        createdAt,
+      },
+    });
+    return;
+  }
+
   if (channelType === 'class') {
     const classId = String(req.body?.classId ?? '').trim();
     if (!classId || !canAccessClassMessages(req.authUser, classId)) {
       res.status(403).json({ error: 'Join or teach this class to message in it.' });
       return;
     }
+    const isBroadcast = isAdminUser && Boolean(req.body?.isBroadcast) ? 1 : 0;
 
     db.prepare(
-      `INSERT INTO messages (id, channel_type, class_id, sender_id, sender_name, sender_role, recipient_id, recipient_name, body, created_at)
-       VALUES (?, 'class', ?, ?, ?, ?, '', '', ?, ?)`
-    ).run(id, classId, req.authUser.id, req.authUser.name, req.authUser.role, body, createdAt);
+      `INSERT INTO messages (id, channel_type, class_id, sender_id, sender_name, sender_role, recipient_id, recipient_name, body, is_broadcast, created_at)
+       VALUES (?, 'class', ?, ?, ?, ?, '', '', ?, ?, ?)`
+    ).run(id, classId, req.authUser.id, req.authUser.name, req.authUser.role, body, isBroadcast, createdAt);
 
     res.status(201).json({
       message: {
@@ -1016,6 +1311,7 @@ app.post('/api/messages', (req: AuthenticatedRequest, res) => {
         recipientId: '',
         recipientName: '',
         body,
+        isBroadcast: Boolean(isBroadcast),
         createdAt,
       },
     });
@@ -1050,8 +1346,8 @@ app.post('/api/messages', (req: AuthenticatedRequest, res) => {
   }
 
   db.prepare(
-    `INSERT INTO messages (id, channel_type, class_id, sender_id, sender_name, sender_role, recipient_id, recipient_name, body, created_at)
-     VALUES (?, 'dm', '', ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO messages (id, channel_type, class_id, sender_id, sender_name, sender_role, recipient_id, recipient_name, body, is_broadcast, created_at)
+     VALUES (?, 'dm', '', ?, ?, ?, ?, ?, ?, 0, ?)`
   ).run(
     id,
     req.authUser.id,
@@ -1074,6 +1370,7 @@ app.post('/api/messages', (req: AuthenticatedRequest, res) => {
       recipientId: recipient.id,
       recipientName: recipient.name,
       body,
+      isBroadcast: false,
       createdAt,
     },
   });
@@ -1198,7 +1495,9 @@ app.post('/api/admin/events', requireAdmin, (req: AuthenticatedRequest, res) => 
   try {
     const title = String(req.body?.title ?? '').trim().slice(0, 80);
     const description = String(req.body?.description ?? '').trim().slice(0, 200);
-    const mode = req.body?.mode as RoomMode;
+    const rawMode = String(req.body?.mode ?? '');
+    const isTeamScrabble = rawMode === 'scrabble_team';
+    const mode = (isTeamScrabble ? 'scrabble' : rawMode) as RoomMode;
     if (!title) {
       res.status(400).json({ error: 'Event title is required.' });
       return;
@@ -1216,6 +1515,7 @@ app.post('/api/admin/events', requireAdmin, (req: AuthenticatedRequest, res) => 
       quizId: req.body?.quizId ? String(req.body.quizId) : undefined,
       contextoTier: req.body?.contextoTier,
       customTargetWord: req.body?.customTargetWord ? String(req.body.customTargetWord) : undefined,
+      scrabbleVariant: isTeamScrabble ? 'team' : 'normal',
     });
 
     const id = `evt-${crypto.randomBytes(6).toString('hex')}`;
@@ -1723,6 +2023,30 @@ app.post('/api/scrabble/solo/pass', (req, res) => {
   res.json(serializeSoloScrabble(s));
 });
 
+app.post('/api/scrabble/solo/admin-pick-letter', requireAdmin, (req: AuthenticatedRequest, res) => {
+  const s = soloScrabbleSessions.get(String(req.body?.sessionId ?? ''));
+  if (!s || s.status !== 'PLAYING') {
+    res.status(404).json({ error: 'Active solo Scrabble match not found.' });
+    return;
+  }
+  const rawLetter = String(req.body?.letter ?? '').trim().toUpperCase();
+  if (rawLetter !== '?' && !/^[A-Z]$/.test(rawLetter)) {
+    res.status(400).json({ error: 'Select a valid letter A–Z.' });
+    return;
+  }
+  const tileId = typeof req.body?.tileId === 'string' ? req.body.tileId : '';
+  const newTile = createCustomTile(rawLetter);
+  const idx = tileId ? s.playerRack.findIndex((t) => t.id === tileId) : 0;
+  if (idx >= 0 && idx < s.playerRack.length) {
+    s.playerRack[idx] = newTile;
+  } else if (s.playerRack.length < 7) {
+    s.playerRack.push(newTile);
+  } else {
+    s.playerRack[0] = newTile;
+  }
+  res.json({ ...serializeSoloScrabble(s), pickedTileId: newTile.id });
+});
+
 // --- MULTIPLAYER ROOM REST ENDPOINTS ---
 
 app.post('/api/rooms/create', (req, res) => {
@@ -1740,6 +2064,9 @@ app.post('/api/rooms/create', (req, res) => {
       contextoTier: req.body?.contextoTier,
       customTargetWord: req.body?.customTargetWord,
       quizId: req.body?.quizId,
+      scrabbleVariant: req.body?.scrabbleVariant === 'team' ? 'team' : 'normal',
+      teamCount: req.body?.teamCount,
+      teamNames: Array.isArray(req.body?.teamNames) ? req.body.teamNames : undefined,
     });
     res.status(201).json({
       code: room.code,
@@ -1757,11 +2084,12 @@ app.post('/api/rooms/join', (req, res) => {
   try {
     const code = String(req.body?.code ?? '').trim();
     const playerName = String(req.body?.playerName ?? '').trim();
+    const teamId = req.body?.teamId ? String(req.body.teamId) : undefined;
     if (!code) {
       res.status(400).json({ error: 'Enter a 6-character room code.' });
       return;
     }
-    const { room, playerId, playerToken } = joinRoom(code, playerName || 'Guest');
+    const { room, playerId, playerToken } = joinRoom(code, playerName || 'Guest', teamId);
     res.json({
       code: room.code,
       playerId,
@@ -1791,11 +2119,18 @@ async function startServer() {
           code?: string;
           playerId?: string;
           token?: string;
+          authToken?: string;
           payload?: Record<string, unknown>;
         };
 
         if (msg.type === 'room:auth') {
-          const room = attachSocketToRoom(ws, String(msg.code || ''), String(msg.playerId || ''), String(msg.token || ''));
+          const room = attachSocketToRoom(
+            ws,
+            String(msg.code || ''),
+            String(msg.playerId || ''),
+            String(msg.token || ''),
+            typeof msg.authToken === 'string' ? msg.authToken : undefined
+          );
           if (room) {
             attachedRoom = room;
             attachedPlayerId = String(msg.playerId);

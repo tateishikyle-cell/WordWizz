@@ -1,17 +1,26 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Megaphone, X } from 'lucide-react';
 import { AccountModal } from './components/AccountModal';
 import { AssignmentsView } from './components/AssignmentsView';
 import { ClassesView } from './components/ClassesView';
 import { ContextoView } from './components/ContextoView';
 import { JoinRoomModal } from './components/JoinRoomModal';
 import { MessagesView } from './components/MessagesView';
+import { MyClassesView } from './components/MyClassesView';
 import { OverviewPage } from './components/OverviewPage';
 import { QuizzesView } from './components/QuizzesView';
 import { ScrabbleView } from './components/ScrabbleView';
 import { SideRail } from './components/SideRail';
 import { TeacherStudioView } from './components/TeacherStudioView';
 import { TopBar } from './components/TopBar';
-import type { ActiveRoomSession, AuthUser, ClassRecord, NavTab } from './types';
+import { WinterBackdropLayer } from './components/FestiveDecor';
+import type {
+  ActiveRoomSession,
+  AuthUser,
+  ClassRecord,
+  MessageRecord,
+  NavTab,
+} from './types';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
@@ -27,6 +36,10 @@ export default function App() {
   const [myClasses, setMyClasses] = useState<ClassRecord[]>([]);
   const [focusedClassId, setFocusedClassId] = useState<string | null>(null);
   const [messageClassId, setMessageClassId] = useState<string | null>(null);
+
+  // Site-wide admin broadcast banner state
+  const [latestBroadcast, setLatestBroadcast] = useState<MessageRecord | null>(null);
+  const [dismissedBroadcastId, setDismissedBroadcastId] = useState<string | null>(null);
 
   // Active multiplayer room session (Contexto, Scrabble, or Quiz)
   const [activeRoom, setActiveRoom] = useState<ActiveRoomSession | null>(null);
@@ -49,9 +62,27 @@ export default function App() {
     }
   }, [authToken, authUser]);
 
+  const refreshSiteBroadcasts = useCallback(async () => {
+    try {
+      const res = await fetch('/api/broadcasts/site');
+      if (res.ok) {
+        const data = (await res.json()) as { broadcasts?: MessageRecord[] };
+        setLatestBroadcast(data.broadcasts?.[0] ?? null);
+      }
+    } catch {
+      // Ignore transient broadcast poll error
+    }
+  }, []);
+
   useEffect(() => {
     refreshMyClasses();
   }, [refreshMyClasses]);
+
+  useEffect(() => {
+    refreshSiteBroadcasts();
+    const id = window.setInterval(refreshSiteBroadcasts, 8000);
+    return () => clearInterval(id);
+  }, [refreshSiteBroadcasts]);
 
   const handleEnterRoom = (session: ActiveRoomSession) => {
     setActiveRoom(session);
@@ -83,10 +114,15 @@ export default function App() {
     setMyClasses([]);
     setFocusedClassId(null);
     setMessageClassId(null);
+    if (activeTab === 'my-classes') {
+      setActiveTab('overview');
+    }
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F4F7FC] text-slate-900">
+    <div className="relative min-h-screen flex flex-col bg-transparent text-slate-900">
+      <WinterBackdropLayer />
+      <div className="relative z-10 flex flex-col flex-1">
       <TopBar
         activeTab={activeTab}
         authUser={authUser}
@@ -96,6 +132,31 @@ export default function App() {
         onSelectClass={handleSelectClassTab}
         onOpenAccountModal={() => setAccountModalOpen(true)}
       />
+
+      {latestBroadcast && latestBroadcast.id !== dismissedBroadcastId && (
+        <div
+          role="status"
+          className="bg-[#B91C1C] text-white border-b border-[#991B1B]"
+        >
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2.5 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0 text-xs sm:text-sm">
+              <Megaphone className="w-4 h-4 shrink-0 text-[#FDE047]" />
+              <p className="truncate font-semibold">
+                <span className="font-extrabold">Admin Broadcast ({latestBroadcast.senderName}):</span>{' '}
+                {latestBroadcast.body}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDismissedBroadcastId(latestBroadcast.id)}
+              aria-label="Dismiss site announcement"
+              className="p-1 rounded-full hover:bg-white/20 shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="flex-1 flex">
         <SideRail
@@ -125,6 +186,8 @@ export default function App() {
 
             {activeTab === 'scrabble' && (
               <ScrabbleView
+                authUser={authUser}
+                authToken={authToken}
                 activeRoom={activeRoom}
                 onEnterRoom={handleEnterRoom}
                 onLeaveRoom={handleLeaveRoom}
@@ -157,6 +220,20 @@ export default function App() {
               />
             )}
 
+            {activeTab === 'my-classes' && (
+              <MyClassesView
+                authUser={authUser}
+                authToken={authToken}
+                myClasses={myClasses}
+                onOpenClassWorkspace={handleSelectClassTab}
+                onOpenClassChat={(classId) => {
+                  setMessageClassId(classId);
+                  setActiveTab('messages');
+                }}
+                onNavigate={handleSelectTab}
+              />
+            )}
+
             {activeTab === 'assignments' && (
               <AssignmentsView
                 authUser={authUser}
@@ -174,6 +251,7 @@ export default function App() {
                 initialClassId={messageClassId}
                 onOpenAccountModal={() => setAccountModalOpen(true)}
                 onNavigate={handleSelectTab}
+                onBroadcastSent={refreshSiteBroadcasts}
               />
             )}
 
@@ -191,13 +269,19 @@ export default function App() {
                   setActiveTab('quizzes');
                 }}
                 onOpenClasses={() => handleSelectTab('classes')}
+                onOpenClassById={(classId) => {
+                  setFocusedClassId(classId);
+                  setActiveTab('classes');
+                }}
+                onClassesChanged={refreshMyClasses}
+                onBroadcastSent={refreshSiteBroadcasts}
                 onEnterRoom={handleEnterRoom}
               />
             )}
           </main>
 
-          <footer className="border-t border-slate-200 bg-white py-5 mt-10">
-            <div className="max-w-6xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
+          <footer className="border-t border-[#E5DFD3] bg-[#FFFDF9] py-5 mt-10">
+            <div className="max-w-6xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-600">
               <span>Word Wizz — English Word Games, Quizzes &amp; Classroom Studio</span>
               <span>Play solo or join live rooms &amp; classes anytime</span>
             </div>
@@ -222,6 +306,7 @@ export default function App() {
         onClose={() => setJoinModalOpen(false)}
         onJoined={handleEnterRoom}
       />
+      </div>
     </div>
   );
 }

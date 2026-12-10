@@ -109,8 +109,47 @@ export function createTileBag(): ScrabbleTile[] {
   return bag;
 }
 
+const TOTAL_DISTRIBUTION_WEIGHT = LETTER_DISTRIBUTION.reduce((sum, item) => sum + item.count, 0);
+
+export function getPointsForLetter(letter: string): number {
+  const upper = letter.trim().toUpperCase();
+  const match = LETTER_DISTRIBUTION.find((item) => item.letter === upper);
+  return match ? match.points : 0;
+}
+
+export function createCustomTile(letter: string): ScrabbleTile {
+  const upper = letter.trim().toUpperCase();
+  const validLetter = upper === '?' || /^[A-Z]$/.test(upper) ? upper : 'E';
+  return {
+    id: `t-adm-${validLetter}-${crypto.randomBytes(4).toString('hex')}`,
+    letter: validLetter,
+    points: getPointsForLetter(validLetter),
+  };
+}
+
 export function drawTiles(bag: ScrabbleTile[], count: number): ScrabbleTile[] {
   return bag.splice(0, Math.min(count, bag.length));
+}
+
+export function drawUnlimitedTiles(count: number): ScrabbleTile[] {
+  const drawn: ScrabbleTile[] = [];
+  for (let i = 0; i < count; i++) {
+    let roll = Math.random() * TOTAL_DISTRIBUTION_WEIGHT;
+    let chosen = LETTER_DISTRIBUTION[0];
+    for (const item of LETTER_DISTRIBUTION) {
+      roll -= item.count;
+      if (roll < 0) {
+        chosen = item;
+        break;
+      }
+    }
+    drawn.push({
+      id: `t-inf-${chosen.letter}-${crypto.randomBytes(4).toString('hex')}`,
+      letter: chosen.letter,
+      points: chosen.points,
+    });
+  }
+  return drawn;
 }
 
 function getEffectiveLetter(tile: ScrabbleTile): string {

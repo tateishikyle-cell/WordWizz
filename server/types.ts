@@ -74,7 +74,7 @@ export interface AssignmentRecord {
 
 export interface MessageRecord {
   id: string;
-  channelType: 'class' | 'dm';
+  channelType: 'class' | 'dm' | 'site';
   classId: string;
   senderId: string;
   senderName: string;
@@ -82,6 +82,7 @@ export interface MessageRecord {
   recipientId: string;
   recipientName: string;
   body: string;
+  isBroadcast?: boolean;
   createdAt: number;
 }
 

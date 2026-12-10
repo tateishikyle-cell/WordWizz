@@ -9,7 +9,12 @@
 
   body {
     font-family: var(--font-sans);
-    background-color: #f4f7fc;
+    background-color: #eaf2fb;
+    background-image:
+      radial-gradient(circle at 10% 12%, rgba(255, 255, 255, 0.92) 0%, transparent 34%),
+      radial-gradient(circle at 90% 16%, rgba(255, 255, 255, 0.88) 0%, transparent 32%),
+      radial-gradient(circle at 18% 85%, rgba(255, 255, 255, 0.78) 0%, transparent 35%),
+      radial-gradient(circle at 82% 88%, rgba(214, 232, 250, 0.85) 0%, transparent 45%);
     color: #0f172a;
   }
 

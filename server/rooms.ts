@@ -3,11 +3,15 @@ import type { WebSocket } from 'ws';
 import { db, rowToQuiz } from './db.ts';
 import { isValidEnglishWord, pickRandomContextoWord } from './dictionary.ts';
 import { pickContextoHintWord, scoreContextoGuess } from './contextoEngine.ts';
+import { verifyAuthToken } from './auth.ts';
 import {
   applyPlacementsToBoard,
+  createCustomTile,
   createEmptyBoard,
   createTileBag,
   drawTiles,
+  drawUnlimitedTiles,
+  findBestBotMove,
   validateAndScoreMove,
 } from './scrabbleEngine.ts';
 import type { BoardCell, QuizRecord, ScrabbleTile, TilePlacement } from './types.ts';
@@ -20,7 +24,11 @@ export interface RoomParticipant {
   name: string;
   connected: boolean;
   isHost: boolean;
+  isAdmin?: boolean;
   score: number;
+  wins: number;
+  teamId: string | null;
+  matchId: string | null;
   bestRank: number | null;
   guessCount: number;
   solved: boolean;
@@ -47,9 +55,39 @@ export interface ScrabbleMoveLog {
   turnNumber: number;
 }
 
+export interface TeamDefinition {
+  id: string;
+  name: string;
+  color: 'crimson' | 'evergreen' | 'gold' | 'ice';
+}
+
+export interface TeamSubMatch {
+  id: string;
+  label: string;
+  status: 'PLAYING' | 'FINISHED';
+  isBotMatch: boolean;
+  botDifficulty: 'Casual' | 'Scholar';
+  botPlayerId: string | null;
+  botName: string | null;
+  botScore: number;
+  botRack: ScrabbleTile[];
+  board: BoardCell[][];
+  bag: ScrabbleTile[];
+  turnOrder: string[];
+  currentTurnIndex: number;
+  turnNumber: number;
+  consecutivePasses: number;
+  moveLog: ScrabbleMoveLog[];
+  playerIds: string[];
+  playerMatchScores: Map<string, number>;
+  winnerName: string | null;
+  botTimer?: NodeJS.Timeout;
+}
+
 export interface GameRoom {
   code: string;
   mode: RoomMode;
+  scrabbleVariant?: 'normal' | 'team';
   title: string;
   hostId: string;
   createdAt: number;
@@ -72,6 +110,12 @@ export interface GameRoom {
     moveLog: ScrabbleMoveLog[];
     winnerName: string | null;
   };
+  scrabbleTeam?: {
+    status: 'LOBBY' | 'PLAYING' | 'FINISHED';
+    roundNumber: number;
+    teams: TeamDefinition[];
+    matches: Map<string, TeamSubMatch>;
+  };
   quiz?: {
     quizData: QuizRecord;
     phase: 'LOBBY' | 'QUESTION' | 'REVEAL' | 'FINISHED';
@@ -93,6 +137,13 @@ function generateRoomCode(): string {
   return rooms.has(code) ? generateRoomCode() : code;
 }
 
+const DEFAULT_TEAMS: Array<{ name: string; color: TeamDefinition['color'] }> = [
+  { name: 'Team Holly', color: 'crimson' },
+  { name: 'Team Pine', color: 'evergreen' },
+  { name: 'Team Gold', color: 'gold' },
+  { name: 'Team Frost', color: 'ice' },
+];
+
 export function createRoom(params: {
   mode: RoomMode;
   hostName: string;
@@ -100,10 +151,14 @@ export function createRoom(params: {
   contextoTier?: 'Everyday' | 'Academic' | 'Literary';
   customTargetWord?: string;
   quizId?: string;
+  scrabbleVariant?: 'normal' | 'team';
+  teamCount?: number;
+  teamNames?: string[];
 }): { room: GameRoom; playerId: string; playerToken: string } {
   const code = generateRoomCode();
   const hostId = `p-${crypto.randomBytes(6).toString('hex')}`;
   const hostToken = crypto.randomBytes(16).toString('hex');
+  const scrabbleVariant = params.mode === 'scrabble' && params.scrabbleVariant === 'team' ? 'team' : 'normal';
 
   const host: RoomParticipant = {
     id: hostId,
@@ -112,6 +167,9 @@ export function createRoom(params: {
     connected: false,
     isHost: true,
     score: 0,
+    wins: 0,
+    teamId: null,
+    matchId: null,
     bestRank: null,
     guessCount: 0,
     solved: false,
@@ -126,12 +184,15 @@ export function createRoom(params: {
     params.mode === 'contexto'
       ? 'Contexto Classroom Race'
       : params.mode === 'scrabble'
-        ? 'Scrabble Table Match'
+        ? scrabbleVariant === 'team'
+          ? 'Scrabble Team Tournament'
+          : 'Scrabble Table Match'
         : 'Live English Quiz';
 
   const room: GameRoom = {
     code,
     mode: params.mode,
+    scrabbleVariant: params.mode === 'scrabble' ? scrabbleVariant : undefined,
     title: params.title?.trim().slice(0, 60) || defaultTitle,
     hostId,
     createdAt: Date.now(),
@@ -149,6 +210,25 @@ export function createRoom(params: {
       targetWord,
       roundNumber: 1,
       playerGuesses: new Map([[hostId, []]]),
+    };
+  } else if (params.mode === 'scrabble' && scrabbleVariant === 'team') {
+    const count = Math.max(2, Math.min(4, Number(params.teamCount) || 2));
+    const customNames = Array.isArray(params.teamNames) ? params.teamNames : [];
+    const teams: TeamDefinition[] = [];
+    for (let i = 0; i < count; i++) {
+      const def = DEFAULT_TEAMS[i];
+      const customName = String(customNames[i] ?? '').trim().slice(0, 28);
+      teams.push({
+        id: `team-${i + 1}`,
+        name: customName || def.name,
+        color: def.color,
+      });
+    }
+    room.scrabbleTeam = {
+      status: 'LOBBY',
+      roundNumber: 0,
+      teams,
+      matches: new Map(),
     };
   } else if (params.mode === 'scrabble') {
     room.scrabble = {
@@ -186,9 +266,32 @@ export function createRoom(params: {
   return { room, playerId: hostId, playerToken: hostToken };
 }
 
+function pickBalancedTeamId(room: GameRoom): string | null {
+  if (!room.scrabbleTeam || room.scrabbleTeam.teams.length === 0) return null;
+  const counts = new Map<string, number>();
+  for (const t of room.scrabbleTeam.teams) counts.set(t.id, 0);
+  for (const p of room.participants.values()) {
+    if (p.id === room.hostId) continue;
+    if (p.teamId && counts.has(p.teamId)) {
+      counts.set(p.teamId, (counts.get(p.teamId) ?? 0) + 1);
+    }
+  }
+  let bestTeam = room.scrabbleTeam.teams[0].id;
+  let minCount = Infinity;
+  for (const t of room.scrabbleTeam.teams) {
+    const c = counts.get(t.id) ?? 0;
+    if (c < minCount) {
+      minCount = c;
+      bestTeam = t.id;
+    }
+  }
+  return bestTeam;
+}
+
 export function joinRoom(
   codeInput: string,
-  playerName: string
+  playerName: string,
+  preferredTeamId?: string
 ): { room: GameRoom; playerId: string; playerToken: string } {
   const code = codeInput.trim().toUpperCase();
   const room = rooms.get(code);
@@ -196,7 +299,7 @@ export function joinRoom(
     throw new Error(`Room "${code}" not found. Check the 6-character code and try again.`);
   }
 
-  if (room.mode === 'scrabble' && room.scrabble) {
+  if (room.mode === 'scrabble' && room.scrabbleVariant !== 'team' && room.scrabble) {
     if (room.scrabble.status !== 'LOBBY') {
       throw new Error('This Scrabble match has already started.');
     }
@@ -205,9 +308,20 @@ export function joinRoom(
     }
   }
 
+  if (room.mode === 'scrabble' && room.scrabbleVariant === 'team' && room.participants.size >= 65) {
+    throw new Error('This team tournament room is at full capacity.');
+  }
+
   const playerId = `p-${crypto.randomBytes(6).toString('hex')}`;
   const playerToken = crypto.randomBytes(16).toString('hex');
   const cleanName = playerName.trim().slice(0, 28) || `Player ${room.participants.size + 1}`;
+
+  let assignedTeamId: string | null = null;
+  if (room.mode === 'scrabble' && room.scrabbleTeam) {
+    const validPreferred =
+      preferredTeamId && room.scrabbleTeam.teams.some((t) => t.id === preferredTeamId);
+    assignedTeamId = validPreferred ? preferredTeamId! : pickBalancedTeamId(room);
+  }
 
   const participant: RoomParticipant = {
     id: playerId,
@@ -216,6 +330,9 @@ export function joinRoom(
     connected: false,
     isHost: false,
     score: 0,
+    wins: 0,
+    teamId: assignedTeamId,
+    matchId: null,
     bestRank: null,
     guessCount: 0,
     solved: false,
@@ -230,7 +347,7 @@ export function joinRoom(
   if (room.mode === 'contexto' && room.contexto) {
     room.contexto.playerGuesses.set(playerId, []);
   }
-  if (room.mode === 'scrabble' && room.scrabble) {
+  if (room.mode === 'scrabble' && room.scrabbleVariant !== 'team' && room.scrabble) {
     room.scrabble.turnOrder.push(playerId);
   }
 
@@ -249,6 +366,9 @@ export function buildRoomSnapshot(room: GameRoom, forPlayerId: string) {
     isHost: p.isHost,
     connected: p.connected,
     score: p.score,
+    wins: p.wins,
+    teamId: p.teamId,
+    matchId: p.matchId,
     bestRank: p.bestRank,
     guessCount: p.guessCount,
     solved: p.solved,
@@ -277,11 +397,181 @@ export function buildRoomSnapshot(room: GameRoom, forPlayerId: string) {
     };
   }
 
+  if (room.mode === 'scrabble' && room.scrabbleVariant === 'team' && room.scrabbleTeam) {
+    const tm = room.scrabbleTeam;
+    const teamMap = new Map(tm.teams.map((t) => [t.id, t]));
+    const isHostViewer = forPlayerId === room.hostId;
+    const nonHostPlayers = Array.from(room.participants.values()).filter((p) => p.id !== room.hostId);
+
+    const playerLeaderboard = [...nonHostPlayers]
+      .map((p) => {
+        const team = p.teamId ? teamMap.get(p.teamId) : undefined;
+        const match = p.matchId ? tm.matches.get(p.matchId) : undefined;
+        return {
+          playerId: p.id,
+          name: p.name,
+          teamId: p.teamId,
+          teamName: team?.name || 'Unassigned',
+          teamColor: team?.color || ('crimson' as const),
+          score: p.score,
+          wins: p.wins,
+          matchLabel: match ? match.label : tm.status === 'LOBBY' ? 'In Lobby' : 'Waiting',
+          matchStatus: match ? match.status : tm.status === 'LOBBY' ? ('LOBBY' as const) : ('WAITING' as const),
+          isBotOpponent: Boolean(match?.isBotMatch),
+          connected: p.connected,
+        };
+      })
+      .sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        if (b.wins !== a.wins) return b.wins - a.wins;
+        return a.name.localeCompare(b.name);
+      });
+
+    const teamLeaderboard = tm.teams
+      .map((team) => {
+        const members = nonHostPlayers.filter((p) => p.teamId === team.id);
+        const totalScore = members.reduce((sum, m) => sum + m.score, 0);
+        const wins = members.reduce((sum, m) => sum + m.wins, 0);
+        const activeMatchIds = new Set(
+          members
+            .map((m) => m.matchId)
+            .filter((mid): mid is string => Boolean(mid && tm.matches.get(mid)?.status === 'PLAYING'))
+        );
+        return {
+          teamId: team.id,
+          name: team.name,
+          color: team.color,
+          totalScore,
+          wins,
+          memberCount: members.length,
+          activeMatches: activeMatchIds.size,
+        };
+      })
+      .sort((a, b) => {
+        if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
+        if (b.wins !== a.wins) return b.wins - a.wins;
+        return b.memberCount - a.memberCount;
+      });
+
+    const matches = Array.from(tm.matches.values()).map((m) => {
+      const turnPid = m.turnOrder[m.currentTurnIndex] || null;
+      const currentTurnName =
+        turnPid === m.botPlayerId
+          ? m.botName || 'Bot'
+          : room.participants.get(turnPid || '')?.name || '—';
+
+      const players = m.playerIds.map((pid) => {
+        const p = room.participants.get(pid);
+        const team = p?.teamId ? teamMap.get(p.teamId) : undefined;
+        return {
+          id: pid,
+          name: p?.name || 'Player',
+          teamId: p?.teamId || null,
+          teamName: team?.name || 'Team',
+          matchScore: m.playerMatchScores.get(pid) ?? 0,
+          isBot: false,
+        };
+      });
+      if (m.isBotMatch && m.botPlayerId) {
+        players.push({
+          id: m.botPlayerId,
+          name: m.botName || 'Holly Bot',
+          teamId: null,
+          teamName: 'Bot Opponent',
+          matchScore: m.botScore,
+          isBot: true,
+        });
+      }
+
+      return {
+        id: m.id,
+        label: m.label,
+        status: m.status,
+        isBotMatch: m.isBotMatch,
+        currentTurnName,
+        turnNumber: m.turnNumber,
+        bagCount: m.bag.length,
+        unlimitedBag: true,
+        winnerName: m.winnerName,
+        players,
+        board: isHostViewer ? m.board : undefined,
+        moveLog: isHostViewer ? m.moveLog.slice(-15) : undefined,
+      };
+    });
+
+    const mySubMatch = !isHostViewer && me?.matchId ? tm.matches.get(me.matchId) : undefined;
+    const myMatch = mySubMatch
+      ? {
+          id: mySubMatch.id,
+          label: mySubMatch.label,
+          status: mySubMatch.status,
+          isBotMatch: mySubMatch.isBotMatch,
+          board: mySubMatch.board,
+          bagCount: mySubMatch.bag.length,
+          unlimitedBag: true,
+          turnOrder: mySubMatch.turnOrder,
+          currentTurnPlayerId: mySubMatch.turnOrder[mySubMatch.currentTurnIndex] || null,
+          turnNumber: mySubMatch.turnNumber,
+          myRack: me?.rack ?? [],
+          players: [
+            ...mySubMatch.playerIds.map((pid) => {
+              const p = room.participants.get(pid);
+              const team = p?.teamId ? teamMap.get(p.teamId) : undefined;
+              return {
+                id: pid,
+                name: p?.name || 'Player',
+                teamName: team?.name || 'Team',
+                teamColor: team?.color || ('crimson' as const),
+                matchScore: mySubMatch.playerMatchScores.get(pid) ?? 0,
+                rackCount: p?.rack.length ?? 0,
+                isBot: false,
+              };
+            }),
+            ...(mySubMatch.isBotMatch && mySubMatch.botPlayerId
+              ? [
+                  {
+                    id: mySubMatch.botPlayerId,
+                    name: mySubMatch.botName || 'Holly Bot',
+                    teamName: 'Bot Opponent',
+                    teamColor: 'ice' as const,
+                    matchScore: mySubMatch.botScore,
+                    rackCount: mySubMatch.botRack.length,
+                    isBot: true,
+                  },
+                ]
+              : []),
+          ],
+          moveLog: mySubMatch.moveLog.slice(-20),
+          winnerName: mySubMatch.winnerName,
+        }
+      : null;
+
+    return {
+      code: room.code,
+      mode: room.mode,
+      scrabbleVariant: 'team' as const,
+      title: room.title,
+      hostId: room.hostId,
+      myPlayerId: forPlayerId,
+      participants,
+      scrabbleTeam: {
+        status: tm.status,
+        roundNumber: tm.roundNumber,
+        teams: tm.teams,
+        playerLeaderboard,
+        teamLeaderboard,
+        matches,
+        myMatch,
+      },
+    };
+  }
+
   if (room.mode === 'scrabble' && room.scrabble) {
     const currentPlayerId = room.scrabble.turnOrder[room.scrabble.currentTurnIndex] || null;
     return {
       code: room.code,
       mode: room.mode,
+      scrabbleVariant: 'normal' as const,
       title: room.title,
       hostId: room.hostId,
       myPlayerId: forPlayerId,
@@ -364,7 +654,13 @@ function sendError(ws: WebSocket, message: string) {
   }
 }
 
-export function attachSocketToRoom(ws: WebSocket, code: string, playerId: string, token: string): GameRoom | null {
+export function attachSocketToRoom(
+  ws: WebSocket,
+  code: string,
+  playerId: string,
+  token: string,
+  authToken?: string
+): GameRoom | null {
   const room = rooms.get(code.toUpperCase());
   if (!room) {
     sendError(ws, 'Room no longer exists.');
@@ -374,6 +670,13 @@ export function attachSocketToRoom(ws: WebSocket, code: string, playerId: string
   if (!participant || participant.token !== token) {
     sendError(ws, 'Invalid room session credentials.');
     return null;
+  }
+
+  if (authToken) {
+    const verified = verifyAuthToken(authToken);
+    if (verified?.role === 'admin') {
+      participant.isAdmin = true;
+    }
   }
 
   participant.connected = true;
@@ -547,6 +850,410 @@ export async function handleRoomMessage(
       }
     }
 
+    if (room.mode === 'scrabble' && room.scrabbleVariant === 'team' && room.scrabbleTeam) {
+      const tm = room.scrabbleTeam;
+
+      if (msg.type === 'scrabble_team:switch_team') {
+        const nextTeamId = String(msg.payload?.teamId ?? '').trim();
+        if (playerId === room.hostId) return;
+        if (!tm.teams.some((t) => t.id === nextTeamId)) {
+          sendError(ws, 'Select a valid team.');
+          return;
+        }
+        player.teamId = nextTeamId;
+        broadcastRoom(room);
+        return;
+      }
+
+      if (msg.type === 'scrabble_team:reset') {
+        if (playerId !== room.hostId) {
+          sendError(ws, 'Only the host can reset the tournament.');
+          return;
+        }
+        for (const m of tm.matches.values()) {
+          if (m.botTimer) clearTimeout(m.botTimer);
+        }
+        tm.matches.clear();
+        tm.status = 'LOBBY';
+        tm.roundNumber = 0;
+        for (const p of room.participants.values()) {
+          p.score = 0;
+          p.wins = 0;
+          p.matchId = null;
+          p.rack = [];
+        }
+        broadcastRoom(room);
+        return;
+      }
+
+      if (msg.type === 'scrabble_team:start') {
+        if (playerId !== room.hostId) {
+          sendError(ws, 'Only the host can assign and start team matches.');
+          return;
+        }
+        const players = Array.from(room.participants.values()).filter((p) => p.id !== room.hostId);
+        if (players.length < 1) {
+          sendError(ws, 'Wait for at least 1 player to join before starting matches.');
+          return;
+        }
+
+        for (const m of tm.matches.values()) {
+          if (m.botTimer) clearTimeout(m.botTimer);
+        }
+        tm.matches.clear();
+        tm.roundNumber += 1;
+        tm.status = 'PLAYING';
+
+        // Shuffle players and bucket by team
+        const shuffled = [...players];
+        for (let i = shuffled.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+        }
+        const buckets = new Map<string, RoomParticipant[]>();
+        for (const t of tm.teams) buckets.set(t.id, []);
+        for (const p of shuffled) {
+          const tid = p.teamId && buckets.has(p.teamId) ? p.teamId : tm.teams[0].id;
+          p.teamId = tid;
+          buckets.get(tid)!.push(p);
+        }
+
+        const pairings: Array<{ p1: RoomParticipant; p2: RoomParticipant | null }> = [];
+        const getNonEmpty = () =>
+          Array.from(buckets.entries())
+            .filter(([, arr]) => arr.length > 0)
+            .sort((a, b) => b[1].length - a[1].length);
+
+        while (true) {
+          const active = getNonEmpty();
+          if (active.length === 0) break;
+          if (active.length >= 2) {
+            const p1 = active[0][1].shift()!;
+            const p2 = active[1][1].shift()!;
+            pairings.push({ p1, p2 });
+          } else {
+            const arr = active[0][1];
+            if (arr.length >= 2) {
+              const p1 = arr.shift()!;
+              const p2 = arr.shift()!;
+              pairings.push({ p1, p2 });
+            } else {
+              // Single spare player fights against a Bot!
+              const spare = arr.shift()!;
+              pairings.push({ p1: spare, p2: null });
+            }
+          }
+        }
+
+        pairings.forEach(({ p1, p2 }, idx) => {
+          const matchId = `m-${tm.roundNumber}-${idx + 1}-${crypto.randomBytes(2).toString('hex')}`;
+          const bag: ScrabbleTile[] = [];
+          const board = createEmptyBoard();
+          p1.matchId = matchId;
+          p1.rack = drawUnlimitedTiles(7);
+
+          if (p2) {
+            p2.matchId = matchId;
+            p2.rack = drawUnlimitedTiles(7);
+            tm.matches.set(matchId, {
+              id: matchId,
+              label: `Table ${idx + 1}`,
+              status: 'PLAYING',
+              isBotMatch: false,
+              botDifficulty: 'Casual',
+              botPlayerId: null,
+              botName: null,
+              botScore: 0,
+              botRack: [],
+              board,
+              bag,
+              turnOrder: [p1.id, p2.id],
+              currentTurnIndex: 0,
+              turnNumber: 1,
+              consecutivePasses: 0,
+              moveLog: [],
+              playerIds: [p1.id, p2.id],
+              playerMatchScores: new Map([
+                [p1.id, 0],
+                [p2.id, 0],
+              ]),
+              winnerName: null,
+            });
+          } else {
+            const botId = `bot-${matchId}`;
+            tm.matches.set(matchId, {
+              id: matchId,
+              label: `Bot Table ${idx + 1}`,
+              status: 'PLAYING',
+              isBotMatch: true,
+              botDifficulty: 'Casual',
+              botPlayerId: botId,
+              botName: 'Holly Bot',
+              botScore: 0,
+              botRack: drawUnlimitedTiles(7),
+              board,
+              bag,
+              turnOrder: [p1.id, botId],
+              currentTurnIndex: 0,
+              turnNumber: 1,
+              consecutivePasses: 0,
+              moveLog: [],
+              playerIds: [p1.id],
+              playerMatchScores: new Map([[p1.id, 0]]),
+              winnerName: null,
+            });
+          }
+        });
+
+        broadcastRoom(room);
+        return;
+      }
+
+      // Active player actions inside their separated match
+      if (tm.status !== 'PLAYING') {
+        sendError(ws, 'Wait for the host to start the team matches.');
+        return;
+      }
+
+      const subMatch = player.matchId ? tm.matches.get(player.matchId) : undefined;
+      if (!subMatch || subMatch.status !== 'PLAYING') {
+        sendError(ws, 'Your table match is not currently active.');
+        return;
+      }
+
+      if (msg.type === 'scrabble:admin_pick_letter') {
+        const isVerifiedAdmin = Boolean(
+          player.isAdmin ||
+            (typeof msg.payload?.authToken === 'string' &&
+              verifyAuthToken(msg.payload.authToken)?.role === 'admin')
+        );
+        if (!isVerifiedAdmin) {
+          sendError(ws, 'Admin account required to pick custom letters.');
+          return;
+        }
+        const rawLetter = String(msg.payload?.letter ?? '').trim().toUpperCase();
+        if (rawLetter !== '?' && !/^[A-Z]$/.test(rawLetter)) {
+          sendError(ws, 'Select a valid letter A–Z.');
+          return;
+        }
+        const tileId = typeof msg.payload?.tileId === 'string' ? msg.payload.tileId : '';
+        const newTile = createCustomTile(rawLetter);
+        const idx = tileId ? player.rack.findIndex((t) => t.id === tileId) : 0;
+        if (idx >= 0 && idx < player.rack.length) {
+          player.rack[idx] = newTile;
+        } else if (player.rack.length < 7) {
+          player.rack.push(newTile);
+        } else {
+          player.rack[0] = newTile;
+        }
+        broadcastRoom(room);
+        return;
+      }
+
+      if (subMatch.turnOrder[subMatch.currentTurnIndex] !== playerId) {
+        sendError(ws, 'Wait for your turn at your table.');
+        return;
+      }
+
+      const finalizeSubMatchIfDone = () => {
+        const scores: Array<{ id: string | null; name: string; score: number }> = subMatch.playerIds.map(
+          (pid) => ({
+            id: pid,
+            name: room.participants.get(pid)?.name || 'Player',
+            score: subMatch.playerMatchScores.get(pid) ?? 0,
+          })
+        );
+        if (subMatch.isBotMatch) {
+          scores.push({ id: null, name: subMatch.botName || 'Holly Bot', score: subMatch.botScore });
+        }
+        scores.sort((a, b) => b.score - a.score);
+        subMatch.status = 'FINISHED';
+        subMatch.winnerName = scores[0]?.name || 'Tie';
+        if (scores[0]?.id) {
+          const w = room.participants.get(scores[0].id);
+          if (w) w.wins += 1;
+        }
+        const allFinished = Array.from(tm.matches.values()).every((m) => m.status === 'FINISHED');
+        if (allFinished) {
+          tm.status = 'FINISHED';
+        }
+      };
+
+      const scheduleBotIfNeeded = () => {
+        if (
+          subMatch.status === 'PLAYING' &&
+          subMatch.isBotMatch &&
+          subMatch.botPlayerId &&
+          subMatch.turnOrder[subMatch.currentTurnIndex] === subMatch.botPlayerId
+        ) {
+          subMatch.botTimer = setTimeout(() => {
+            if (subMatch.status !== 'PLAYING' || !subMatch.botPlayerId) return;
+            const botMove = findBestBotMove(subMatch.board, subMatch.botRack, subMatch.botDifficulty);
+            if (botMove) {
+              applyPlacementsToBoard(
+                subMatch.board,
+                botMove.placements,
+                subMatch.botPlayerId,
+                subMatch.turnNumber
+              );
+              const used = new Set(botMove.placements.map((p) => p.tile.id));
+              subMatch.botRack = subMatch.botRack.filter((t) => !used.has(t.id));
+              subMatch.botRack.push(...drawUnlimitedTiles(botMove.placements.length));
+              subMatch.botScore += botMove.score;
+              subMatch.consecutivePasses = 0;
+              subMatch.moveLog.push({
+                playerId: subMatch.botPlayerId,
+                playerName: subMatch.botName || 'Holly Bot',
+                type: 'play',
+                words: botMove.wordsFormed.map((w) => w.word),
+                score: botMove.score,
+                turnNumber: subMatch.turnNumber,
+              });
+            } else if (subMatch.botRack.length > 0) {
+              const swapCount = Math.min(3, subMatch.botRack.length);
+              subMatch.botRack.splice(0, swapCount);
+              subMatch.botRack.push(...drawUnlimitedTiles(swapCount));
+              subMatch.consecutivePasses += 1;
+              subMatch.moveLog.push({
+                playerId: subMatch.botPlayerId,
+                playerName: subMatch.botName || 'Holly Bot',
+                type: 'swap',
+                words: [],
+                score: 0,
+                turnNumber: subMatch.turnNumber,
+              });
+            } else {
+              subMatch.consecutivePasses += 1;
+              subMatch.moveLog.push({
+                playerId: subMatch.botPlayerId,
+                playerName: subMatch.botName || 'Holly Bot',
+                type: 'pass',
+                words: [],
+                score: 0,
+                turnNumber: subMatch.turnNumber,
+              });
+            }
+            subMatch.turnNumber += 1;
+            if (subMatch.consecutivePasses >= 4) {
+              finalizeSubMatchIfDone();
+            } else {
+              subMatch.currentTurnIndex = (subMatch.currentTurnIndex + 1) % subMatch.turnOrder.length;
+            }
+            broadcastRoom(room);
+          }, 650);
+        }
+      };
+
+      if (msg.type === 'scrabble:play') {
+        const placementsRaw = (msg.payload?.placements as TilePlacement[]) || [];
+        const rackCopy = [...player.rack];
+        const verifiedPlacements: TilePlacement[] = [];
+        for (const p of placementsRaw) {
+          const idx = rackCopy.findIndex((t) => t.id === p.tile?.id);
+          if (idx === -1) {
+            sendError(ws, 'Invalid tile selection from rack.');
+            return;
+          }
+          const [owned] = rackCopy.splice(idx, 1);
+          verifiedPlacements.push({
+            row: Number(p.row),
+            col: Number(p.col),
+            tile: {
+              ...owned,
+              assignedLetter: owned.letter === '?' ? String(p.tile.assignedLetter || 'E').toUpperCase() : undefined,
+            },
+          });
+        }
+
+        const result = validateAndScoreMove(subMatch.board, verifiedPlacements);
+        if (!result.valid) {
+          sendError(ws, result.error || 'Invalid Scrabble word placement.');
+          return;
+        }
+
+        applyPlacementsToBoard(subMatch.board, verifiedPlacements, playerId, subMatch.turnNumber);
+        player.rack = [...rackCopy, ...drawUnlimitedTiles(verifiedPlacements.length)];
+        player.score += result.score;
+        subMatch.playerMatchScores.set(
+          playerId,
+          (subMatch.playerMatchScores.get(playerId) ?? 0) + result.score
+        );
+        subMatch.consecutivePasses = 0;
+        subMatch.moveLog.push({
+          playerId,
+          playerName: player.name,
+          type: 'play',
+          words: result.wordsFormed.map((w) => w.word),
+          score: result.score,
+          turnNumber: subMatch.turnNumber,
+        });
+        subMatch.turnNumber += 1;
+
+        if (player.rack.length === 0) {
+          finalizeSubMatchIfDone();
+        } else {
+          subMatch.currentTurnIndex = (subMatch.currentTurnIndex + 1) % subMatch.turnOrder.length;
+        }
+        broadcastRoom(room);
+        scheduleBotIfNeeded();
+        return;
+      }
+
+      if (msg.type === 'scrabble:swap') {
+        const tileIds = (msg.payload?.tileIds as string[]) || [];
+        if (tileIds.length === 0) {
+          sendError(ws, 'Select at least one tile to swap.');
+          return;
+        }
+        const toSwap: ScrabbleTile[] = [];
+        const kept: ScrabbleTile[] = [];
+        const idSet = new Set(tileIds);
+        for (const t of player.rack) {
+          if (idSet.has(t.id)) toSwap.push(t);
+          else kept.push(t);
+        }
+        if (toSwap.length === 0) return;
+
+        const drawn = drawUnlimitedTiles(toSwap.length);
+        player.rack = [...kept, ...drawn];
+        subMatch.consecutivePasses += 1;
+        subMatch.moveLog.push({
+          playerId,
+          playerName: player.name,
+          type: 'swap',
+          words: [],
+          score: 0,
+          turnNumber: subMatch.turnNumber,
+        });
+        subMatch.turnNumber += 1;
+        subMatch.currentTurnIndex = (subMatch.currentTurnIndex + 1) % subMatch.turnOrder.length;
+        broadcastRoom(room);
+        scheduleBotIfNeeded();
+        return;
+      }
+
+      if (msg.type === 'scrabble:pass') {
+        subMatch.consecutivePasses += 1;
+        subMatch.moveLog.push({
+          playerId,
+          playerName: player.name,
+          type: 'pass',
+          words: [],
+          score: 0,
+          turnNumber: subMatch.turnNumber,
+        });
+        subMatch.turnNumber += 1;
+        if (subMatch.consecutivePasses >= subMatch.turnOrder.length * 2) {
+          finalizeSubMatchIfDone();
+        } else {
+          subMatch.currentTurnIndex = (subMatch.currentTurnIndex + 1) % subMatch.turnOrder.length;
+        }
+        broadcastRoom(room);
+        scheduleBotIfNeeded();
+        return;
+      }
+    }
+
     if (room.mode === 'scrabble' && room.scrabble) {
       const sc = room.scrabble;
 
@@ -578,6 +1285,35 @@ export async function handleRoomMessage(
 
       if (sc.status !== 'PLAYING') {
         sendError(ws, 'The match is not currently active.');
+        return;
+      }
+
+      if (msg.type === 'scrabble:admin_pick_letter') {
+        const isVerifiedAdmin = Boolean(
+          player.isAdmin ||
+            (typeof msg.payload?.authToken === 'string' &&
+              verifyAuthToken(msg.payload.authToken)?.role === 'admin')
+        );
+        if (!isVerifiedAdmin) {
+          sendError(ws, 'Admin account required to select custom letters.');
+          return;
+        }
+        const rawLetter = String(msg.payload?.letter ?? '').trim().toUpperCase();
+        if (rawLetter !== '?' && !/^[A-Z]$/.test(rawLetter)) {
+          sendError(ws, 'Select a valid letter A–Z.');
+          return;
+        }
+        const tileId = typeof msg.payload?.tileId === 'string' ? msg.payload.tileId : '';
+        const newTile = createCustomTile(rawLetter);
+        const idx = tileId ? player.rack.findIndex((t) => t.id === tileId) : 0;
+        if (idx >= 0 && idx < player.rack.length) {
+          player.rack[idx] = newTile;
+        } else if (player.rack.length < 7) {
+          player.rack.push(newTile);
+        } else {
+          player.rack[0] = newTile;
+        }
+        broadcastRoom(room);
         return;
       }
 

@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Check, Copy, HelpCircle, Lightbulb, RotateCcw, Users } from 'lucide-react';
+import { Check, Copy, HelpCircle, Lightbulb, RotateCcw } from 'lucide-react';
 import { playTone } from '../lib/audio';
 import { useRoomSocket } from '../lib/useRoomSocket';
+import { Leaderboard } from './Leaderboard';
 import type { ActiveRoomSession, ContextoGuess, RoomSnapshot } from '../types';
 
 interface ContextoViewProps {
@@ -307,21 +308,21 @@ export function ContextoView({ activeRoom, onEnterRoom, onLeaveRoom }: ContextoV
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-6">
       {/* Header & Mode Switch */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#E5DFD3] pb-5">
         <div>
-          <h1 className="font-display text-3xl font-bold text-slate-900">Contexto</h1>
+          <h1 className="font-display text-3xl font-extrabold text-slate-900">Contexto</h1>
           <p className="text-sm text-slate-600 mt-1">
             Find the secret English word by semantic closeness. Rank 1 is the exact word.
           </p>
         </div>
 
         <div className="flex items-center gap-3">
-          <div className="inline-flex items-center p-1 bg-slate-200/75 rounded-lg">
+          <div className="inline-flex items-center p-1 bg-[#EAE3D5] rounded-lg">
             <button
               type="button"
               onClick={() => setMode('solo')}
               className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                mode === 'solo' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                mode === 'solo' ? 'bg-[#FFFDF9] text-slate-900 shadow-xs' : 'text-slate-700 hover:text-slate-900'
               }`}
             >
               Single Player
@@ -330,7 +331,7 @@ export function ContextoView({ activeRoom, onEnterRoom, onLeaveRoom }: ContextoV
               type="button"
               onClick={() => setMode('multiplayer')}
               className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                mode === 'multiplayer' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                mode === 'multiplayer' ? 'bg-[#FFFDF9] text-slate-900 shadow-xs' : 'text-slate-700 hover:text-slate-900'
               }`}
             >
               Multiplayer Room
@@ -340,7 +341,7 @@ export function ContextoView({ activeRoom, onEnterRoom, onLeaveRoom }: ContextoV
           <button
             type="button"
             onClick={() => setShowHowTo((prev) => !prev)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-[#FFFDF9] border border-[#E5DFD3] rounded-lg hover:bg-[#FAF7F0] whitespace-nowrap shrink-0"
           >
             <HelpCircle className="w-4 h-4" />
             <span>Rules</span>
@@ -360,7 +361,7 @@ export function ContextoView({ activeRoom, onEnterRoom, onLeaveRoom }: ContextoV
       {/* MULTIPLAYER LOBBY SETUP (when not yet inside a Contexto room) */}
       {mode === 'multiplayer' && !isContextoRoom && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <form onSubmit={handleCreateRoom} className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <form onSubmit={handleCreateRoom} className="bg-[#FFFDF9] border border-[#E5DFD3] rounded-2xl p-6 space-y-4 shadow-2xs">
             <div>
               <h2 className="font-display text-xl font-bold text-slate-900">Host a Contexto Room</h2>
               <p className="text-sm text-slate-600 mt-1">
@@ -378,7 +379,7 @@ export function ContextoView({ activeRoom, onEnterRoom, onLeaveRoom }: ContextoV
                 value={hostName}
                 onChange={(e) => setHostName(e.target.value)}
                 placeholder="Host or Teacher name"
-                className="w-full px-3.5 py-2 text-sm bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600 focus:bg-white"
+                className="w-full px-3.5 py-2 text-sm bg-[#FAF7F0] border border-[#DFD5C5] rounded-lg focus:outline-none focus:border-[#2563EB] focus:bg-white"
               />
             </div>
 
@@ -392,8 +393,8 @@ export function ContextoView({ activeRoom, onEnterRoom, onLeaveRoom }: ContextoV
                     onClick={() => setRoomTier(t)}
                     className={`py-2 px-3 text-xs font-semibold rounded-lg border transition-colors ${
                       roomTier === t
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                        ? 'bg-[#B91C1C] text-white border-[#B91C1C]'
+                        : 'bg-[#FAF7F0] text-slate-700 border-[#DFD5C5] hover:bg-[#EFE7D8]'
                     }`}
                   >
                     {t}
@@ -412,7 +413,7 @@ export function ContextoView({ activeRoom, onEnterRoom, onLeaveRoom }: ContextoV
                 value={customSecret}
                 onChange={(e) => setCustomSecret(e.target.value)}
                 placeholder="Leave blank for random word"
-                className="w-full px-3.5 py-2 text-sm bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600 focus:bg-white"
+                className="w-full px-3.5 py-2 text-sm bg-[#FAF7F0] border border-[#DFD5C5] rounded-lg focus:outline-none focus:border-[#2563EB] focus:bg-white"
               />
             </div>
 
@@ -421,13 +422,13 @@ export function ContextoView({ activeRoom, onEnterRoom, onLeaveRoom }: ContextoV
             <button
               type="submit"
               disabled={roomActionLoading}
-              className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-60 transition-colors"
+              className="w-full py-2.5 px-4 text-sm font-bold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-xl disabled:opacity-60 transition-colors"
             >
               {roomActionLoading ? 'Creating Room…' : 'Create Contexto Room'}
             </button>
           </form>
 
-          <form onSubmit={handleJoinRoom} className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <form onSubmit={handleJoinRoom} className="bg-[#FFFDF9] border border-[#E5DFD3] rounded-2xl p-6 space-y-4 shadow-2xs">
             <div>
               <h2 className="font-display text-xl font-bold text-slate-900">Join Existing Room</h2>
               <p className="text-sm text-slate-600 mt-1">
@@ -446,7 +447,7 @@ export function ContextoView({ activeRoom, onEnterRoom, onLeaveRoom }: ContextoV
                 onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
                 placeholder="e.g. LEX482"
                 maxLength={8}
-                className="w-full px-3.5 py-2 text-sm font-mono-num uppercase tracking-widest bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600 focus:bg-white"
+                className="w-full px-3.5 py-2 text-sm font-mono-num uppercase tracking-widest bg-[#FAF7F0] border border-[#DFD5C5] rounded-lg focus:outline-none focus:border-[#2563EB] focus:bg-white"
               />
             </div>
 
@@ -461,14 +462,14 @@ export function ContextoView({ activeRoom, onEnterRoom, onLeaveRoom }: ContextoV
                 onChange={(e) => setJoinName(e.target.value)}
                 placeholder="Your name"
                 maxLength={28}
-                className="w-full px-3.5 py-2 text-sm bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600 focus:bg-white"
+                className="w-full px-3.5 py-2 text-sm bg-[#FAF7F0] border border-[#DFD5C5] rounded-lg focus:outline-none focus:border-[#2563EB] focus:bg-white"
               />
             </div>
 
             <button
               type="submit"
               disabled={roomActionLoading}
-              className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg disabled:opacity-60 transition-colors"
+              className="w-full py-2.5 px-4 text-sm font-bold text-white bg-[#B91C1C] hover:bg-[#991B1B] rounded-xl disabled:opacity-60 transition-colors"
             >
               {roomActionLoading ? 'Joining…' : 'Join Contexto Room'}
             </button>
@@ -482,7 +483,7 @@ export function ContextoView({ activeRoom, onEnterRoom, onLeaveRoom }: ContextoV
           {/* Main Puzzle Column */}
           <div className="lg:col-span-8 space-y-5">
             {/* Toolbar */}
-            <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="bg-[#FFFDF9] border border-[#E5DFD3] rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 shadow-2xs">
               {mode === 'solo' ? (
                 <>
                   <div className="flex items-center gap-1.5">
@@ -694,46 +695,16 @@ export function ContextoView({ activeRoom, onEnterRoom, onLeaveRoom }: ContextoV
           {/* Right Sidebar: Context & Multiplayer Leaderboard */}
           <aside className="lg:col-span-4 space-y-4">
             {mode === 'multiplayer' && roomState ? (
-              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-                <div className="flex items-center justify-between">
-                  <h2 className="font-display text-lg font-bold text-slate-900 flex items-center gap-2">
-                    <Users className="w-4 h-4 text-slate-600" />
-                    <span>Room Standings</span>
-                  </h2>
-                  <span className="text-xs text-slate-500 font-mono-num">
-                    {roomState.participants.length} players
-                  </span>
-                </div>
-
-                <div className="divide-y divide-slate-100">
-                  {[...roomState.participants]
-                    .sort((a, b) => {
-                      if (a.solved !== b.solved) return a.solved ? -1 : 1;
-                      if (a.bestRank === null && b.bestRank === null) return 0;
-                      if (a.bestRank === null) return 1;
-                      if (b.bestRank === null) return -1;
-                      return a.bestRank - b.bestRank;
-                    })
-                    .map((p) => (
-                      <div key={p.id} className="py-2.5 flex items-center justify-between gap-2 text-sm">
-                        <div className="min-w-0">
-                          <p className="font-medium text-slate-900 truncate">
-                            {p.name}
-                            {p.id === roomState.myPlayerId ? ' (You)' : ''}
-                          </p>
-                          <p className="text-xs text-slate-500">
-                            {p.guessCount} guesses · {p.solved ? 'Solved' : p.lastTier || 'In progress'}
-                          </p>
-                        </div>
-                        <span className="font-mono-num font-bold text-slate-900 shrink-0">
-                          {p.bestRank ? `#${p.bestRank}` : '—'}
-                        </span>
-                      </div>
-                    ))}
-                </div>
+              <div className="space-y-4">
+                <Leaderboard
+                  roomState={roomState}
+                  mode="contexto"
+                  connected={connected}
+                  onLeaveRoom={onLeaveRoom}
+                />
 
                 {roomState.hostId === roomState.myPlayerId && (
-                  <div className="pt-3 border-t border-slate-200 space-y-2">
+                  <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2">
                     <label htmlFor="next-round-word" className="block text-xs font-medium text-slate-600">
                       Next Round Custom Word (optional)
                     </label>

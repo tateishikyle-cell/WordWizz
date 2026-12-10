@@ -145,12 +145,19 @@ db.exec(`
     recipient_id TEXT NOT NULL DEFAULT '',
     recipient_name TEXT NOT NULL DEFAULT '',
     body TEXT NOT NULL,
+    is_broadcast INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
   );
 `);
 
 try {
   db.exec(`ALTER TABLE teachers ADD COLUMN status TEXT NOT NULL DEFAULT 'active'`);
+} catch {
+  // Column already exists
+}
+
+try {
+  db.exec(`ALTER TABLE messages ADD COLUMN is_broadcast INTEGER NOT NULL DEFAULT 0`);
 } catch {
   // Column already exists
 }
