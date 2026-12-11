@@ -141,6 +141,7 @@ export function ScrabbleView({
     null
   );
   const [rackOrder, setRackOrder] = useState<string[]>([]);
+  const rackOrderRef = useRef<string[]>([]);
   const [adminPickingLetter, setAdminPickingLetter] = useState(false);
   const pendingReplacedTileRef = useRef<string | null>(null);
 
@@ -165,7 +166,7 @@ export function ScrabbleView({
 
   const isAdmin = authUser?.role === 'admin';
 
-  const { roomState, connected, errorMsg: wsError, clearError, sendAction } = useRoomSocket(
+  const { roomState, connected, errorMsg: wsError, clearError, sendAction, applyRoomState } = useRoomSocket(
     isScrabbleRoom ? activeRoom : null,
     authToken
   );
@@ -203,7 +204,9 @@ export function ScrabbleView({
       const data = (await res.json()) as SoloScrabbleState & { error?: string };
       if (!res.ok) throw new Error(data.error || 'Could not start match.');
       setSoloState(data);
-      setRackOrder(data.playerRack.map((t) => t.id));
+      const initialOrder = data.playerRack.map((t) => t.id);
+      rackOrderRef.current = initialOrder;
+      setRackOrder(initialOrder);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Unable to start Scrabble match.');
     } finally {
@@ -227,33 +230,60 @@ export function ScrabbleView({
       ? roomState.scrabble.myRack
       : soloState?.playerRack ?? [];
 
+  const rawRackIdsKey = rawRack.map((t) => t.id).join(',');
+
   useEffect(() => {
     const validIds = new Set(rawRack.map((t) => t.id));
+    const prevOrder = rackOrderRef.current;
     const replacedId = pendingReplacedTileRef.current;
+    const missing = rawRack.filter((t) => !prevOrder.includes(t.id)).map((t) => t.id);
+
+    let nextOrder: string[];
     let autoSelectId: string | null = null;
 
-    setRackOrder((prev) => {
-      const missing = rawRack.filter((t) => !prev.includes(t.id)).map((t) => t.id);
-      if (replacedId && missing.length === 1) {
-        autoSelectId = missing[0];
-        const oldIdx = prev.indexOf(replacedId);
-        if (oldIdx !== -1) {
-          const updated = prev.map((id) => (id === replacedId ? missing[0] : id)).filter((id) => validIds.has(id));
-          return updated;
-        }
+    if (replacedId && missing.length === 1) {
+      autoSelectId = missing[0];
+      const oldIdx = prevOrder.indexOf(replacedId);
+      if (oldIdx !== -1) {
+        nextOrder = prevOrder
+          .map((id) => (id === replacedId ? missing[0] : id))
+          .filter((id) => validIds.has(id));
+      } else {
+        const kept = prevOrder.filter((id) => validIds.has(id));
+        nextOrder = [...kept, ...missing];
       }
-      const kept = prev.filter((id) => validIds.has(id));
-      return [...kept, ...missing];
-    });
+    } else {
+      const kept = prevOrder.filter((id) => validIds.has(id));
+      nextOrder = [...kept, ...missing];
+    }
+
+    rackOrderRef.current = nextOrder;
+    setRackOrder(nextOrder);
 
     if (replacedId) {
       pendingReplacedTileRef.current = null;
       if (autoSelectId) {
         setSelectedTileId(autoSelectId);
       }
+    } else if (selectedTileId && !validIds.has(selectedTileId)) {
+      setSelectedTileId(null);
     }
-    setPendingPlacements((prev) => prev.filter((p) => rawRack.some((t) => t.id === p.tile.id)));
-  }, [rawRack.map((t) => t.id).join(',')]);
+
+    setPendingPlacements((prev) => prev.filter((p) => validIds.has(p.tile.id)));
+  }, [rawRackIdsKey]);
+
+  const activeTurnNumber = isTeamRoom
+    ? myTeamMatch?.turnNumber ?? 0
+    : roomState?.scrabble?.turnNumber ?? 0;
+
+  useEffect(() => {
+    if (activeTurnNumber === 1) {
+      setSelectedTileId(null);
+      setSwapMode(false);
+      setSwapTileIds([]);
+      setBlankPromptCoords(null);
+    }
+  }, [activeTurnNumber, roomState?.scrabbleTeam?.roundNumber]);
 
   const pendingIds = new Set(pendingPlacements.map((p) => p.tile.id));
   const orderedRack = rackOrder
@@ -317,14 +347,13 @@ export function ScrabbleView({
   };
 
   const handleShuffleRack = () => {
-    setRackOrder((prev) => {
-      const copy = [...prev];
-      for (let i = copy.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [copy[i], copy[j]] = [copy[j], copy[i]];
-      }
-      return copy;
-    });
+    const copy = [...rackOrderRef.current];
+    for (let i = copy.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [copy[i], copy[j]] = [copy[j], copy[i]];
+    }
+    rackOrderRef.current = copy;
+    setRackOrder(copy);
   };
 
   const handlePlayWord = async () => {
@@ -434,12 +463,60 @@ export function ScrabbleView({
       (selectedTileId ? orderedRack.find((t) => t.id === selectedTileId) : undefined) ||
       orderedRack[0];
     const targetTileId = targetTile?.id || '';
+    const excludedTileIds = pendingPlacements.map((p) => p.tile.id);
 
     if (isTeamRoom || normalMode === 'multiplayer') {
+      const roomCode = roomState?.code || activeRoom?.code;
+      if (roomCode && activeRoom?.playerId && activeRoom?.playerToken) {
+        setAdminPickingLetter(true);
+        try {
+          const res = await fetch(
+            `/api/rooms/${encodeURIComponent(roomCode)}/scrabble/admin-pick-letter`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${authToken}`,
+              },
+              body: JSON.stringify({
+                playerId: activeRoom.playerId,
+                playerToken: activeRoom.playerToken,
+                tileId: targetTileId,
+                letter,
+                excludedTileIds,
+              }),
+            }
+          );
+          const data = (await res.json()) as {
+            error?: string;
+            state?: RoomSnapshot;
+            pickedTileId?: string;
+          };
+          if (!res.ok) {
+            setActionError(data.error || 'Could not select letter.');
+            return;
+          }
+          pendingReplacedTileRef.current = targetTileId || '__NEW__';
+          if (data.state) {
+            applyRoomState(data.state);
+          }
+          if (data.pickedTileId) {
+            setSelectedTileId(data.pickedTileId);
+          }
+          playTone('tile', muted);
+          return;
+        } catch {
+          // Fall back to WebSocket if HTTP request fails
+        } finally {
+          setAdminPickingLetter(false);
+        }
+      }
+
       pendingReplacedTileRef.current = targetTileId || '__NEW__';
       sendAction('scrabble:admin_pick_letter', {
         tileId: targetTileId,
         letter,
+        excludedTileIds,
         authToken,
       });
       playTone('tile', muted);
@@ -459,6 +536,7 @@ export function ScrabbleView({
           sessionId: soloState.sessionId,
           tileId: targetTileId,
           letter,
+          excludedTileIds,
         }),
       });
       const data = (await res.json()) as SoloScrabbleState & {
@@ -1068,22 +1146,30 @@ export function ScrabbleView({
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-              <button
-                type="button"
-                disabled={roomState.scrabbleTeam.playerLeaderboard.length < 1}
-                onClick={() => {
-                  setInspectedMatchId(null);
-                  sendAction('scrabble_team:start');
-                }}
-                className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-bold text-white bg-[#2E6F40] hover:bg-[#245932] rounded-xl disabled:opacity-50 transition-colors"
-              >
-                <Play className="w-4 h-4" />
-                <span>
-                  {roomState.scrabbleTeam.status === 'LOBBY'
-                    ? 'Separate & Start Matches'
-                    : 'Start Next Round'}
-                </span>
-              </button>
+              {roomState.scrabbleTeam.status === 'LOBBY' ? (
+                <button
+                  type="button"
+                  disabled={roomState.scrabbleTeam.playerLeaderboard.length < 1}
+                  onClick={() => {
+                    setInspectedMatchId(null);
+                    sendAction('scrabble_team:start');
+                  }}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-bold text-white bg-[#2E6F40] hover:bg-[#245932] rounded-xl disabled:opacity-50 transition-colors"
+                >
+                  <Play className="w-4 h-4" />
+                  <span>Separate &amp; Start Matches</span>
+                </button>
+              ) : (
+                roomState.scrabbleTeam.resetVote && (
+                  <div className="px-3.5 py-2 text-xs font-semibold bg-[#FAF7F0] border border-[#DFD5C5] rounded-xl text-slate-800">
+                    Reset Board Vote:{' '}
+                    <span className="font-mono-num font-extrabold text-[#B91C1C]">
+                      {roomState.scrabbleTeam.resetVote.voteCount}/{roomState.scrabbleTeam.resetVote.totalVoters}
+                    </span>{' '}
+                    (needs {roomState.scrabbleTeam.resetVote.requiredVotes} · 75%)
+                  </div>
+                )
+              )}
 
               {roomState.scrabbleTeam.status !== 'LOBBY' && (
                 <button
@@ -1687,7 +1773,9 @@ export function ScrabbleView({
                           ? 'Replaces selected rack tile & keeps it ready to place'
                           : orderedRack.length > 0
                             ? 'Sets next rack tile & selects it for placement'
-                            : 'Recall or undo a placed tile to edit another letter'}
+                            : rawRack.length < 7
+                              ? 'Adds picked letter to your rack'
+                              : 'Recall or undo a placed tile to edit another letter'}
                       </span>
                     </div>
                     <div className="grid grid-cols-9 sm:grid-cols-14 gap-1">
@@ -1695,7 +1783,7 @@ export function ScrabbleView({
                         <button
                           key={ch}
                           type="button"
-                          disabled={adminPickingLetter || orderedRack.length === 0}
+                          disabled={adminPickingLetter || (orderedRack.length === 0 && rawRack.length >= 7)}
                           onClick={() => handleAdminPickLetter(ch)}
                           title={ch === '?' ? 'Blank wildcard tile' : `Pick letter ${ch}`}
                           className="py-1.5 text-xs font-extrabold bg-[#F3E1C0] hover:bg-[#B91C1C] hover:text-white border border-[#C8A878] rounded text-[#2C1A12] transition-colors disabled:opacity-40"
@@ -1709,7 +1797,7 @@ export function ScrabbleView({
 
                 {(actionError || wsError) && (
                   <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
-                    {isTeamRoom || normalMode === 'multiplayer' ? wsError : actionError}
+                    {actionError || wsError}
                   </p>
                 )}
 
@@ -1845,8 +1933,50 @@ export function ScrabbleView({
                           Table Winner: {myTeamMatch.winnerName}
                         </p>
                         <p className="text-xs text-slate-600">
-                          Wait for host to start the next round!
+                          Vote below with the room (75% required) to reset the board and letters!
                         </p>
+                      </div>
+                    )}
+
+                    {roomState.scrabbleTeam.resetVote && (
+                      <div className="bg-[#FAF7F0] border border-[#DFD5C5] rounded-xl p-3.5 space-y-2.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-bold text-slate-900">Vote to Reset Board &amp; Letters</span>
+                          <span className="font-mono-num font-bold text-[#B91C1C]">
+                            {roomState.scrabbleTeam.resetVote.voteCount}/{roomState.scrabbleTeam.resetVote.totalVoters} (
+                            {roomState.scrabbleTeam.resetVote.percent}%)
+                          </span>
+                        </div>
+                        <div className="w-full h-2 bg-[#E8E0D2] rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-[#2E6F40] transition-all"
+                            style={{
+                              width: `${Math.min(100, roomState.scrabbleTeam.resetVote.percent)}%`,
+                            }}
+                          />
+                        </div>
+                        <p className="text-[11px] text-slate-600">
+                          Needs 75% ({roomState.scrabbleTeam.resetVote.requiredVotes} of{' '}
+                          {roomState.scrabbleTeam.resetVote.totalVoters} players) to deal fresh letters and clear the board.
+                        </p>
+                        {roomState.scrabbleTeam.resetVote.voterNames.length > 0 && (
+                          <p className="text-[11px] text-[#2E6F40] font-semibold truncate">
+                            Agreed: {roomState.scrabbleTeam.resetVote.voterNames.join(', ')}
+                          </p>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => sendAction('scrabble_team:vote_reset')}
+                          className={`w-full py-2 px-3 text-xs font-bold rounded-lg transition-colors ${
+                            roomState.scrabbleTeam.resetVote.myVote
+                              ? 'bg-[#FFF5F5] text-[#B91C1C] border border-[#B91C1C] hover:bg-[#FEE2E2]'
+                              : 'bg-[#2563EB] text-white hover:bg-[#1D4ED8]'
+                          }`}
+                        >
+                          {roomState.scrabbleTeam.resetVote.myVote
+                            ? 'Withdraw Reset Vote'
+                            : 'Vote Reset Board & Letters'}
+                        </button>
                       </div>
                     )}
                   </div>
@@ -2001,19 +2131,55 @@ export function ScrabbleView({
                     />
 
                     {roomState.scrabble.status === 'FINISHED' && (
-                      <div className="bg-[#F3FAF5] border border-[#BBE0C7] rounded-2xl p-4 text-center space-y-2">
+                      <div className="bg-[#F3FAF5] border border-[#BBE0C7] rounded-2xl p-4 text-center space-y-1">
                         <p className="font-display text-lg font-bold text-[#1F512D]">
                           Winner: {roomState.scrabble.winnerName}
                         </p>
-                        {roomState.hostId === roomState.myPlayerId && (
-                          <button
-                            type="button"
-                            onClick={() => sendAction('scrabble:start')}
-                            className="w-full py-2 text-xs font-bold text-white bg-[#2E6F40] hover:bg-[#245932] rounded-lg"
-                          >
-                            Play Again
-                          </button>
+                        <p className="text-xs text-slate-600">
+                          Vote below (75% required) to reset the board and deal fresh letters.
+                        </p>
+                      </div>
+                    )}
+
+                    {roomState.scrabble.resetVote && (
+                      <div className="bg-[#FFFDF9] border border-[#DFD5C5] rounded-2xl p-4 space-y-2.5 shadow-xs">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-bold text-slate-900">Vote to Reset Board &amp; Letters</span>
+                          <span className="font-mono-num font-bold text-[#B91C1C]">
+                            {roomState.scrabble.resetVote.voteCount}/{roomState.scrabble.resetVote.totalVoters} (
+                            {roomState.scrabble.resetVote.percent}%)
+                          </span>
+                        </div>
+                        <div className="w-full h-2 bg-[#E8E0D2] rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-[#2E6F40] transition-all"
+                            style={{
+                              width: `${Math.min(100, roomState.scrabble.resetVote.percent)}%`,
+                            }}
+                          />
+                        </div>
+                        <p className="text-[11px] text-slate-600">
+                          75% agreement ({roomState.scrabble.resetVote.requiredVotes} of{' '}
+                          {roomState.scrabble.resetVote.totalVoters} players) resets the board &amp; letters.
+                        </p>
+                        {roomState.scrabble.resetVote.voterNames.length > 0 && (
+                          <p className="text-[11px] text-[#2E6F40] font-semibold truncate">
+                            Agreed: {roomState.scrabble.resetVote.voterNames.join(', ')}
+                          </p>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => sendAction('scrabble:vote_reset')}
+                          className={`w-full py-2 px-3 text-xs font-bold rounded-xl transition-colors ${
+                            roomState.scrabble.resetVote.myVote
+                              ? 'bg-[#FFF5F5] text-[#B91C1C] border border-[#B91C1C] hover:bg-[#FEE2E2]'
+                              : 'bg-[#2563EB] text-white hover:bg-[#1D4ED8]'
+                          }`}
+                        >
+                          {roomState.scrabble.resetVote.myVote
+                            ? 'Withdraw Reset Vote'
+                            : 'Vote Reset Board & Letters'}
+                        </button>
                       </div>
                     )}
 

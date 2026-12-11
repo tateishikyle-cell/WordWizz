@@ -83,6 +83,10 @@ export interface MessageRecord {
   recipientName: string;
   body: string;
   isBroadcast?: boolean;
+  broadcastColor?: string;
+  broadcastFontSize?: 'sm' | 'md' | 'lg' | 'xl';
+  broadcastDurationSec?: number;
+  expiresAt?: number;
   createdAt: number;
 }
 

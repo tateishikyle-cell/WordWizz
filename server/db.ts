@@ -146,6 +146,10 @@ db.exec(`
     recipient_name TEXT NOT NULL DEFAULT '',
     body TEXT NOT NULL,
     is_broadcast INTEGER NOT NULL DEFAULT 0,
+    broadcast_color TEXT NOT NULL DEFAULT '#B91C1C',
+    broadcast_font_size TEXT NOT NULL DEFAULT 'md',
+    broadcast_duration_sec INTEGER NOT NULL DEFAULT 0,
+    expires_at INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
   );
 `);
@@ -160,6 +164,55 @@ try {
   db.exec(`ALTER TABLE messages ADD COLUMN is_broadcast INTEGER NOT NULL DEFAULT 0`);
 } catch {
   // Column already exists
+}
+
+try {
+  db.exec(`ALTER TABLE messages ADD COLUMN broadcast_color TEXT NOT NULL DEFAULT '#B91C1C'`);
+} catch {
+  // Column already exists
+}
+
+try {
+  db.exec(`ALTER TABLE messages ADD COLUMN broadcast_font_size TEXT NOT NULL DEFAULT 'md'`);
+} catch {
+  // Column already exists
+}
+
+try {
+  db.exec(`ALTER TABLE messages ADD COLUMN broadcast_duration_sec INTEGER NOT NULL DEFAULT 0`);
+} catch {
+  // Column already exists
+}
+
+try {
+  db.exec(`ALTER TABLE messages ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0`);
+} catch {
+  // Column already exists
+}
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS app_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+`);
+
+export function getOrCreateSessionSecret(): string {
+  if (process.env.SESSION_SECRET) {
+    return process.env.SESSION_SECRET;
+  }
+  const existing = db
+    .prepare(`SELECT value FROM app_meta WHERE key = 'session_secret'`)
+    .get() as { value: string } | undefined;
+  if (existing?.value) {
+    return existing.value;
+  }
+  const generated = crypto.randomBytes(32).toString('hex');
+  db.prepare(`INSERT OR IGNORE INTO app_meta (key, value) VALUES ('session_secret', ?)`).run(generated);
+  const saved = db
+    .prepare(`SELECT value FROM app_meta WHERE key = 'session_secret'`)
+    .get() as { value: string } | undefined;
+  return saved?.value || generated;
 }
 
 function seedStarterQuizzes() {

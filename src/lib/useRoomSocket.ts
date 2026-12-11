@@ -90,5 +90,10 @@ export function useRoomSocket(session: ActiveRoomSession | null, authToken?: str
 
   const clearError = useCallback(() => setErrorMsg(null), []);
 
-  return { roomState, connected, errorMsg, clearError, sendAction };
+  const applyRoomState = useCallback((nextState: RoomSnapshot) => {
+    setRoomState(nextState);
+    setErrorMsg(null);
+  }, []);
+
+  return { roomState, connected, errorMsg, clearError, sendAction, applyRoomState };
 }

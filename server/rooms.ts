@@ -109,12 +109,14 @@ export interface GameRoom {
     consecutivePasses: number;
     moveLog: ScrabbleMoveLog[];
     winnerName: string | null;
+    resetVotes: Set<string>;
   };
   scrabbleTeam?: {
     status: 'LOBBY' | 'PLAYING' | 'FINISHED';
     roundNumber: number;
     teams: TeamDefinition[];
     matches: Map<string, TeamSubMatch>;
+    resetVotes: Set<string>;
   };
   quiz?: {
     quizData: QuizRecord;
@@ -229,6 +231,7 @@ export function createRoom(params: {
       roundNumber: 0,
       teams,
       matches: new Map(),
+      resetVotes: new Set(),
     };
   } else if (params.mode === 'scrabble') {
     room.scrabble = {
@@ -241,6 +244,7 @@ export function createRoom(params: {
       consecutivePasses: 0,
       moveLog: [],
       winnerName: null,
+      resetVotes: new Set(),
     };
   } else if (params.mode === 'quiz') {
     const quizRow = params.quizId
@@ -356,6 +360,91 @@ export function joinRoom(
 
 export function getRoom(code: string): GameRoom | undefined {
   return rooms.get(code.trim().toUpperCase());
+}
+
+function getEligibleResetVoterIds(room: GameRoom, excludeHost: boolean): string[] {
+  const all = Array.from(room.participants.values()).filter((p) => !excludeHost || p.id !== room.hostId);
+  const connected = all.filter((p) => p.connected);
+  const pool = connected.length > 0 ? connected : all;
+  return pool.map((p) => p.id);
+}
+
+function buildResetVoteSummary(
+  room: GameRoom,
+  eligibleIds: string[],
+  votes: Set<string>,
+  forPlayerId: string
+) {
+  const eligibleSet = new Set(eligibleIds);
+  for (const existing of Array.from(votes)) {
+    if (!eligibleSet.has(existing)) {
+      votes.delete(existing);
+    }
+  }
+  const totalVoters = Math.max(1, eligibleIds.length);
+  const requiredVotes = Math.max(1, Math.ceil(totalVoters * 0.75));
+  const activeVoters = eligibleIds.filter((id) => votes.has(id));
+  const voteCount = activeVoters.length;
+  const percent = eligibleIds.length > 0 ? Math.round((voteCount / totalVoters) * 100) : 0;
+  return {
+    voteCount,
+    totalVoters,
+    requiredVotes,
+    percent,
+    myVote: votes.has(forPlayerId),
+    voterNames: activeVoters.map((id) => room.participants.get(id)?.name || 'Player'),
+  };
+}
+
+function resetTeamBoardsAndLetters(room: GameRoom) {
+  const tm = room.scrabbleTeam;
+  if (!tm) return;
+  for (const m of tm.matches.values()) {
+    if (m.botTimer) {
+      clearTimeout(m.botTimer);
+      m.botTimer = undefined;
+    }
+    m.board = createEmptyBoard();
+    m.status = 'PLAYING';
+    m.turnNumber = 1;
+    m.currentTurnIndex = 0;
+    m.consecutivePasses = 0;
+    m.moveLog = [];
+    m.winnerName = null;
+    for (const pid of m.playerIds) {
+      m.playerMatchScores.set(pid, 0);
+      const participant = room.participants.get(pid);
+      if (participant) {
+        participant.rack = drawUnlimitedTiles(7);
+      }
+    }
+    if (m.isBotMatch) {
+      m.botScore = 0;
+      m.botRack = drawUnlimitedTiles(7);
+    }
+  }
+  tm.status = 'PLAYING';
+  tm.roundNumber += 1;
+  tm.resetVotes.clear();
+}
+
+function resetNormalBoardAndLetters(room: GameRoom) {
+  const sc = room.scrabble;
+  if (!sc) return;
+  sc.status = 'PLAYING';
+  sc.board = createEmptyBoard();
+  sc.bag = createTileBag();
+  sc.turnOrder = Array.from(room.participants.keys());
+  sc.currentTurnIndex = 0;
+  sc.turnNumber = 1;
+  sc.consecutivePasses = 0;
+  sc.moveLog = [];
+  sc.winnerName = null;
+  sc.resetVotes.clear();
+  for (const p of room.participants.values()) {
+    p.score = 0;
+    p.rack = drawTiles(sc.bag, 7);
+  }
 }
 
 export function buildRoomSnapshot(room: GameRoom, forPlayerId: string) {
@@ -546,6 +635,9 @@ export function buildRoomSnapshot(room: GameRoom, forPlayerId: string) {
         }
       : null;
 
+    const teamVoteEligible = getEligibleResetVoterIds(room, true);
+    const teamResetVote = buildResetVoteSummary(room, teamVoteEligible, tm.resetVotes, forPlayerId);
+
     return {
       code: room.code,
       mode: room.mode,
@@ -557,6 +649,7 @@ export function buildRoomSnapshot(room: GameRoom, forPlayerId: string) {
       scrabbleTeam: {
         status: tm.status,
         roundNumber: tm.roundNumber,
+        resetVote: teamResetVote,
         teams: tm.teams,
         playerLeaderboard,
         teamLeaderboard,
@@ -568,6 +661,13 @@ export function buildRoomSnapshot(room: GameRoom, forPlayerId: string) {
 
   if (room.mode === 'scrabble' && room.scrabble) {
     const currentPlayerId = room.scrabble.turnOrder[room.scrabble.currentTurnIndex] || null;
+    const normalVoteEligible = getEligibleResetVoterIds(room, false);
+    const normalResetVote = buildResetVoteSummary(
+      room,
+      normalVoteEligible,
+      room.scrabble.resetVotes,
+      forPlayerId
+    );
     return {
       code: room.code,
       mode: room.mode,
@@ -586,6 +686,7 @@ export function buildRoomSnapshot(room: GameRoom, forPlayerId: string) {
         myRack: me?.rack ?? [],
         moveLog: room.scrabble.moveLog.slice(-20),
         winnerName: room.scrabble.winnerName,
+        resetVote: normalResetVote,
       },
     };
   }
@@ -685,6 +786,62 @@ export function attachSocketToRoom(
   return room;
 }
 
+export function adminPickScrabbleLetter(
+  room: GameRoom,
+  playerId: string,
+  letter: string,
+  tileId?: string,
+  excludedTileIds?: string[]
+): { ok: true; pickedTileId: string } | { ok: false; error: string } {
+  if (room.mode !== 'scrabble') {
+    return { ok: false, error: 'Letter picker is only available in Scrabble rooms.' };
+  }
+  const player = room.participants.get(playerId);
+  if (!player) {
+    return { ok: false, error: 'Player session not found in room.' };
+  }
+
+  if (room.scrabbleVariant === 'team') {
+    const tm = room.scrabbleTeam;
+    if (!tm || tm.status !== 'PLAYING') {
+      return { ok: false, error: 'Wait for the host to start the team matches.' };
+    }
+    const subMatch = player.matchId ? tm.matches.get(player.matchId) : undefined;
+    if (!subMatch || subMatch.status !== 'PLAYING') {
+      return { ok: false, error: 'Your table match is not currently active.' };
+    }
+  } else {
+    const sc = room.scrabble;
+    if (!sc || sc.status !== 'PLAYING') {
+      return { ok: false, error: 'The match is not currently active.' };
+    }
+  }
+
+  const rawLetter = String(letter ?? '').trim().toUpperCase();
+  if (rawLetter !== '?' && !/^[A-Z]$/.test(rawLetter)) {
+    return { ok: false, error: 'Select a valid letter A–Z.' };
+  }
+
+  const newTile = createCustomTile(rawLetter);
+  const excludedSet = new Set(Array.isArray(excludedTileIds) ? excludedTileIds : []);
+  const cleanTileId = typeof tileId === 'string' ? tileId.trim() : '';
+  const exactIdx = cleanTileId
+    ? player.rack.findIndex((t) => t.id === cleanTileId && !excludedSet.has(t.id))
+    : -1;
+
+  if (exactIdx >= 0 && exactIdx < player.rack.length) {
+    player.rack[exactIdx] = newTile;
+  } else if (player.rack.length < 7) {
+    player.rack.push(newTile);
+  } else {
+    const availableIdx = player.rack.findIndex((t) => !excludedSet.has(t.id));
+    player.rack[availableIdx >= 0 ? availableIdx : 0] = newTile;
+  }
+
+  broadcastRoom(room);
+  return { ok: true, pickedTileId: newTile.id };
+}
+
 export function detachSocket(room: GameRoom | null, playerId: string | null) {
   if (!room || !playerId) return;
   const p = room.participants.get(playerId);
@@ -692,7 +849,28 @@ export function detachSocket(room: GameRoom | null, playerId: string | null) {
     p.connected = false;
   }
   room.sockets.delete(playerId);
-  broadcastRoom(room);
+
+  let boardResetEvent = false;
+  if (room.scrabble && room.scrabble.status !== 'LOBBY') {
+    room.scrabble.resetVotes.delete(playerId);
+    const eligible = getEligibleResetVoterIds(room, false);
+    const summary = buildResetVoteSummary(room, eligible, room.scrabble.resetVotes, playerId);
+    if (eligible.length > 0 && summary.voteCount >= summary.requiredVotes) {
+      resetNormalBoardAndLetters(room);
+      boardResetEvent = true;
+    }
+  }
+  if (room.scrabbleTeam && room.scrabbleTeam.status !== 'LOBBY') {
+    room.scrabbleTeam.resetVotes.delete(playerId);
+    const eligible = getEligibleResetVoterIds(room, true);
+    const summary = buildResetVoteSummary(room, eligible, room.scrabbleTeam.resetVotes, playerId);
+    if (eligible.length > 0 && summary.voteCount >= summary.requiredVotes) {
+      resetTeamBoardsAndLetters(room);
+      boardResetEvent = true;
+    }
+  }
+
+  broadcastRoom(room, boardResetEvent ? { type: 'scrabble:board_reset' } : undefined);
 }
 
 function finalizeQuizQuestion(room: GameRoom) {
@@ -876,6 +1054,7 @@ export async function handleRoomMessage(
         tm.matches.clear();
         tm.status = 'LOBBY';
         tm.roundNumber = 0;
+        tm.resetVotes.clear();
         for (const p of room.participants.values()) {
           p.score = 0;
           p.wins = 0;
@@ -886,9 +1065,38 @@ export async function handleRoomMessage(
         return;
       }
 
+      if (msg.type === 'scrabble_team:vote_reset') {
+        if (tm.status === 'LOBBY') {
+          sendError(ws, 'Start the matches before voting to reset boards and letters.');
+          return;
+        }
+        if (playerId === room.hostId) {
+          sendError(ws, 'Players in the matches vote to reset boards and letters.');
+          return;
+        }
+        if (tm.resetVotes.has(playerId)) {
+          tm.resetVotes.delete(playerId);
+        } else {
+          tm.resetVotes.add(playerId);
+        }
+        const eligible = getEligibleResetVoterIds(room, true);
+        const summary = buildResetVoteSummary(room, eligible, tm.resetVotes, playerId);
+        if (eligible.length > 0 && summary.voteCount >= summary.requiredVotes) {
+          resetTeamBoardsAndLetters(room);
+          broadcastRoom(room, { type: 'scrabble:board_reset' });
+        } else {
+          broadcastRoom(room);
+        }
+        return;
+      }
+
       if (msg.type === 'scrabble_team:start') {
         if (playerId !== room.hostId) {
           sendError(ws, 'Only the host can assign and start team matches.');
+          return;
+        }
+        if (tm.status !== 'LOBBY') {
+          sendError(ws, 'Matches already started. Players can vote (75%) to reset boards and letters.');
           return;
         }
         const players = Array.from(room.participants.values()).filter((p) => p.id !== room.hostId);
@@ -901,6 +1109,7 @@ export async function handleRoomMessage(
           if (m.botTimer) clearTimeout(m.botTimer);
         }
         tm.matches.clear();
+        tm.resetVotes.clear();
         tm.roundNumber += 1;
         tm.status = 'PLAYING';
 
@@ -1031,22 +1240,19 @@ export async function handleRoomMessage(
           sendError(ws, 'Admin account required to pick custom letters.');
           return;
         }
-        const rawLetter = String(msg.payload?.letter ?? '').trim().toUpperCase();
-        if (rawLetter !== '?' && !/^[A-Z]$/.test(rawLetter)) {
-          sendError(ws, 'Select a valid letter A–Z.');
-          return;
+        const excludedTileIds = Array.isArray(msg.payload?.excludedTileIds)
+          ? (msg.payload.excludedTileIds as unknown[]).map((id) => String(id))
+          : undefined;
+        const result = adminPickScrabbleLetter(
+          room,
+          playerId,
+          String(msg.payload?.letter ?? ''),
+          typeof msg.payload?.tileId === 'string' ? msg.payload.tileId : undefined,
+          excludedTileIds
+        );
+        if (!result.ok) {
+          sendError(ws, result.error);
         }
-        const tileId = typeof msg.payload?.tileId === 'string' ? msg.payload.tileId : '';
-        const newTile = createCustomTile(rawLetter);
-        const idx = tileId ? player.rack.findIndex((t) => t.id === tileId) : 0;
-        if (idx >= 0 && idx < player.rack.length) {
-          player.rack[idx] = newTile;
-        } else if (player.rack.length < 7) {
-          player.rack.push(newTile);
-        } else {
-          player.rack[0] = newTile;
-        }
-        broadcastRoom(room);
         return;
       }
 
@@ -1266,20 +1472,29 @@ export async function handleRoomMessage(
           sendError(ws, 'Wait for at least 2 players to start a multiplayer Scrabble match.');
           return;
         }
-        sc.status = 'PLAYING';
-        sc.board = createEmptyBoard();
-        sc.bag = createTileBag();
-        sc.turnOrder = Array.from(room.participants.keys());
-        sc.currentTurnIndex = 0;
-        sc.turnNumber = 1;
-        sc.consecutivePasses = 0;
-        sc.moveLog = [];
-        sc.winnerName = null;
-        for (const p of room.participants.values()) {
-          p.score = 0;
-          p.rack = drawTiles(sc.bag, 7);
-        }
+        resetNormalBoardAndLetters(room);
         broadcastRoom(room);
+        return;
+      }
+
+      if (msg.type === 'scrabble:vote_reset') {
+        if (sc.status === 'LOBBY') {
+          sendError(ws, 'Start the match before voting to reset the board and letters.');
+          return;
+        }
+        if (sc.resetVotes.has(playerId)) {
+          sc.resetVotes.delete(playerId);
+        } else {
+          sc.resetVotes.add(playerId);
+        }
+        const eligible = getEligibleResetVoterIds(room, false);
+        const summary = buildResetVoteSummary(room, eligible, sc.resetVotes, playerId);
+        if (eligible.length > 0 && summary.voteCount >= summary.requiredVotes) {
+          resetNormalBoardAndLetters(room);
+          broadcastRoom(room, { type: 'scrabble:board_reset' });
+        } else {
+          broadcastRoom(room);
+        }
         return;
       }
 
@@ -1298,22 +1513,19 @@ export async function handleRoomMessage(
           sendError(ws, 'Admin account required to select custom letters.');
           return;
         }
-        const rawLetter = String(msg.payload?.letter ?? '').trim().toUpperCase();
-        if (rawLetter !== '?' && !/^[A-Z]$/.test(rawLetter)) {
-          sendError(ws, 'Select a valid letter A–Z.');
-          return;
+        const excludedTileIds = Array.isArray(msg.payload?.excludedTileIds)
+          ? (msg.payload.excludedTileIds as unknown[]).map((id) => String(id))
+          : undefined;
+        const result = adminPickScrabbleLetter(
+          room,
+          playerId,
+          String(msg.payload?.letter ?? ''),
+          typeof msg.payload?.tileId === 'string' ? msg.payload.tileId : undefined,
+          excludedTileIds
+        );
+        if (!result.ok) {
+          sendError(ws, result.error);
         }
-        const tileId = typeof msg.payload?.tileId === 'string' ? msg.payload.tileId : '';
-        const newTile = createCustomTile(rawLetter);
-        const idx = tileId ? player.rack.findIndex((t) => t.id === tileId) : 0;
-        if (idx >= 0 && idx < player.rack.length) {
-          player.rack[idx] = newTile;
-        } else if (player.rack.length < 7) {
-          player.rack.push(newTile);
-        } else {
-          player.rack[0] = newTile;
-        }
-        broadcastRoom(room);
         return;
       }
 

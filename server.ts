@@ -22,6 +22,7 @@ import { isValidEnglishWord, pickRandomContextoWord } from './server/dictionary.
 import { lookupBookContextOnWeb } from './server/bookSearch.ts';
 import { pickContextoHintWord, scoreContextoGuess } from './server/contextoEngine.ts';
 import {
+  adminPickScrabbleLetter,
   attachSocketToRoom,
   buildRoomSnapshot,
   createRoom,
@@ -907,15 +908,52 @@ app.get('/api/my/assignments', (req: AuthenticatedRequest, res) => {
   res.json({ assignments });
 });
 
-app.get('/api/broadcasts/site', (_req, res) => {
-  const rows = db
-    .prepare(
-      `SELECT * FROM messages
-       WHERE channel_type = 'site'
-       ORDER BY created_at DESC
-       LIMIT 20`
-    )
-    .all() as Array<Record<string, unknown>>;
+function sanitizeBroadcastOptions(raw: Record<string, unknown> | undefined) {
+  const rawColor = String(raw?.broadcastColor ?? '#B91C1C').trim();
+  const broadcastColor = /^#[0-9A-Fa-f]{6}$/.test(rawColor) ? rawColor : '#B91C1C';
+  const rawSize = String(raw?.broadcastFontSize ?? 'md');
+  const broadcastFontSize = ['sm', 'md', 'lg', 'xl'].includes(rawSize)
+    ? (rawSize as 'sm' | 'md' | 'lg' | 'xl')
+    : 'md';
+  const parsedDuration = Number(raw?.broadcastDurationSec ?? 0);
+  const broadcastDurationSec =
+    Number.isFinite(parsedDuration) && parsedDuration > 0
+      ? Math.min(604800, Math.round(parsedDuration))
+      : 0;
+  return { broadcastColor, broadcastFontSize, broadcastDurationSec };
+}
+
+function rowToBroadcastMeta(r: Record<string, unknown>) {
+  return {
+    broadcastColor: String(r.broadcast_color || '#B91C1C'),
+    broadcastFontSize: (['sm', 'md', 'lg', 'xl'].includes(String(r.broadcast_font_size || 'md'))
+      ? String(r.broadcast_font_size)
+      : 'md') as 'sm' | 'md' | 'lg' | 'xl',
+    broadcastDurationSec: Number(r.broadcast_duration_sec ?? 0),
+    expiresAt: Number(r.expires_at ?? 0),
+  };
+}
+
+app.get('/api/broadcasts/site', (req: AuthenticatedRequest, res) => {
+  const now = Date.now();
+  const includeExpired = req.query.includeExpired === '1' && req.authUser?.role === 'admin';
+  const rows = (includeExpired
+    ? db
+        .prepare(
+          `SELECT * FROM messages
+           WHERE channel_type = 'site'
+           ORDER BY created_at DESC
+           LIMIT 25`
+        )
+        .all()
+    : db
+        .prepare(
+          `SELECT * FROM messages
+           WHERE channel_type = 'site' AND (expires_at = 0 OR expires_at > ?)
+           ORDER BY created_at DESC
+           LIMIT 20`
+        )
+        .all(now)) as Array<Record<string, unknown>>;
 
   res.json({
     broadcasts: rows.map((r) => ({
@@ -929,6 +967,7 @@ app.get('/api/broadcasts/site', (_req, res) => {
       recipientName: 'Whole Site',
       body: String(r.body),
       isBroadcast: true,
+      ...rowToBroadcastMeta(r),
       createdAt: Number(r.created_at),
     })),
   });
@@ -942,8 +981,10 @@ app.post('/api/admin/broadcast', requireAdmin, (req: AuthenticatedRequest, res) 
     return;
   }
 
+  const { broadcastColor, broadcastFontSize, broadcastDurationSec } = sanitizeBroadcastOptions(req.body);
   const id = `msg-${crypto.randomBytes(6).toString('hex')}`;
   const createdAt = Date.now();
+  const expiresAt = broadcastDurationSec > 0 ? createdAt + broadcastDurationSec * 1000 : 0;
 
   if (scope === 'class') {
     const classId = String(req.body?.classId ?? '').trim();
@@ -956,9 +997,21 @@ app.post('/api/admin/broadcast', requireAdmin, (req: AuthenticatedRequest, res) 
     }
 
     db.prepare(
-      `INSERT INTO messages (id, channel_type, class_id, sender_id, sender_name, sender_role, recipient_id, recipient_name, body, is_broadcast, created_at)
-       VALUES (?, 'class', ?, ?, ?, 'admin', '', ?, ?, 1, ?)`
-    ).run(id, classRow.id, req.authUser!.id, req.authUser!.name, classRow.name, body, createdAt);
+      `INSERT INTO messages (id, channel_type, class_id, sender_id, sender_name, sender_role, recipient_id, recipient_name, body, is_broadcast, broadcast_color, broadcast_font_size, broadcast_duration_sec, expires_at, created_at)
+       VALUES (?, 'class', ?, ?, ?, 'admin', '', ?, ?, 1, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      classRow.id,
+      req.authUser!.id,
+      req.authUser!.name,
+      classRow.name,
+      body,
+      broadcastColor,
+      broadcastFontSize,
+      broadcastDurationSec,
+      expiresAt,
+      createdAt
+    );
 
     res.status(201).json({
       message: {
@@ -972,6 +1025,10 @@ app.post('/api/admin/broadcast', requireAdmin, (req: AuthenticatedRequest, res) 
         recipientName: classRow.name,
         body,
         isBroadcast: true,
+        broadcastColor,
+        broadcastFontSize,
+        broadcastDurationSec,
+        expiresAt,
         createdAt,
       },
     });
@@ -979,9 +1036,19 @@ app.post('/api/admin/broadcast', requireAdmin, (req: AuthenticatedRequest, res) 
   }
 
   db.prepare(
-    `INSERT INTO messages (id, channel_type, class_id, sender_id, sender_name, sender_role, recipient_id, recipient_name, body, is_broadcast, created_at)
-     VALUES (?, 'site', '', ?, ?, 'admin', '', 'Whole Site', ?, 1, ?)`
-  ).run(id, req.authUser!.id, req.authUser!.name, body, createdAt);
+    `INSERT INTO messages (id, channel_type, class_id, sender_id, sender_name, sender_role, recipient_id, recipient_name, body, is_broadcast, broadcast_color, broadcast_font_size, broadcast_duration_sec, expires_at, created_at)
+     VALUES (?, 'site', '', ?, ?, 'admin', '', 'Whole Site', ?, 1, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    req.authUser!.id,
+    req.authUser!.name,
+    body,
+    broadcastColor,
+    broadcastFontSize,
+    broadcastDurationSec,
+    expiresAt,
+    createdAt
+  );
 
   res.status(201).json({
     message: {
@@ -995,6 +1062,10 @@ app.post('/api/admin/broadcast', requireAdmin, (req: AuthenticatedRequest, res) 
       recipientName: 'Whole Site',
       body,
       isBroadcast: true,
+      broadcastColor,
+      broadcastFontSize,
+      broadcastDurationSec,
+      expiresAt,
       createdAt,
     },
   });
@@ -1165,6 +1236,7 @@ app.get('/api/messages', (req: AuthenticatedRequest, res) => {
         recipientName: 'Whole Site',
         body: String(r.body),
         isBroadcast: true,
+        ...rowToBroadcastMeta(r),
         createdAt: Number(r.created_at),
       })),
     });
@@ -1177,14 +1249,15 @@ app.get('/api/messages', (req: AuthenticatedRequest, res) => {
       res.status(403).json({ error: 'You do not have access to this class chat.' });
       return;
     }
+    const now = Date.now();
     const rows = db
       .prepare(
         `SELECT * FROM messages
-         WHERE channel_type = 'class' AND class_id = ?
+         WHERE channel_type = 'class' AND class_id = ? AND (is_broadcast = 0 OR expires_at = 0 OR expires_at > ?)
          ORDER BY created_at ASC
          LIMIT 150`
       )
-      .all(classId) as Array<Record<string, unknown>>;
+      .all(classId, now) as Array<Record<string, unknown>>;
 
     res.json({
       messages: rows.map((r) => ({
@@ -1198,6 +1271,7 @@ app.get('/api/messages', (req: AuthenticatedRequest, res) => {
         recipientName: '',
         body: String(r.body),
         isBroadcast: Boolean(r.is_broadcast),
+        ...(r.is_broadcast ? rowToBroadcastMeta(r) : {}),
         createdAt: Number(r.created_at),
       })),
     });
@@ -1264,10 +1338,22 @@ app.post('/api/messages', (req: AuthenticatedRequest, res) => {
       res.status(403).json({ error: 'Only admins can broadcast messages across the whole site.' });
       return;
     }
+    const { broadcastColor, broadcastFontSize, broadcastDurationSec } = sanitizeBroadcastOptions(req.body);
+    const expiresAt = broadcastDurationSec > 0 ? createdAt + broadcastDurationSec * 1000 : 0;
     db.prepare(
-      `INSERT INTO messages (id, channel_type, class_id, sender_id, sender_name, sender_role, recipient_id, recipient_name, body, is_broadcast, created_at)
-       VALUES (?, 'site', '', ?, ?, 'admin', '', 'Whole Site', ?, 1, ?)`
-    ).run(id, req.authUser.id, req.authUser.name, body, createdAt);
+      `INSERT INTO messages (id, channel_type, class_id, sender_id, sender_name, sender_role, recipient_id, recipient_name, body, is_broadcast, broadcast_color, broadcast_font_size, broadcast_duration_sec, expires_at, created_at)
+       VALUES (?, 'site', '', ?, ?, 'admin', '', 'Whole Site', ?, 1, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      req.authUser.id,
+      req.authUser.name,
+      body,
+      broadcastColor,
+      broadcastFontSize,
+      broadcastDurationSec,
+      expiresAt,
+      createdAt
+    );
 
     res.status(201).json({
       message: {
@@ -1281,6 +1367,10 @@ app.post('/api/messages', (req: AuthenticatedRequest, res) => {
         recipientName: 'Whole Site',
         body,
         isBroadcast: true,
+        broadcastColor,
+        broadcastFontSize,
+        broadcastDurationSec,
+        expiresAt,
         createdAt,
       },
     });
@@ -1294,11 +1384,29 @@ app.post('/api/messages', (req: AuthenticatedRequest, res) => {
       return;
     }
     const isBroadcast = isAdminUser && Boolean(req.body?.isBroadcast) ? 1 : 0;
+    const { broadcastColor, broadcastFontSize, broadcastDurationSec } = isBroadcast
+      ? sanitizeBroadcastOptions(req.body)
+      : { broadcastColor: '#B91C1C', broadcastFontSize: 'md' as const, broadcastDurationSec: 0 };
+    const expiresAt =
+      isBroadcast && broadcastDurationSec > 0 ? createdAt + broadcastDurationSec * 1000 : 0;
 
     db.prepare(
-      `INSERT INTO messages (id, channel_type, class_id, sender_id, sender_name, sender_role, recipient_id, recipient_name, body, is_broadcast, created_at)
-       VALUES (?, 'class', ?, ?, ?, ?, '', '', ?, ?, ?)`
-    ).run(id, classId, req.authUser.id, req.authUser.name, req.authUser.role, body, isBroadcast, createdAt);
+      `INSERT INTO messages (id, channel_type, class_id, sender_id, sender_name, sender_role, recipient_id, recipient_name, body, is_broadcast, broadcast_color, broadcast_font_size, broadcast_duration_sec, expires_at, created_at)
+       VALUES (?, 'class', ?, ?, ?, ?, '', '', ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      classId,
+      req.authUser.id,
+      req.authUser.name,
+      req.authUser.role,
+      body,
+      isBroadcast,
+      broadcastColor,
+      broadcastFontSize,
+      broadcastDurationSec,
+      expiresAt,
+      createdAt
+    );
 
     res.status(201).json({
       message: {
@@ -1312,6 +1420,7 @@ app.post('/api/messages', (req: AuthenticatedRequest, res) => {
         recipientName: '',
         body,
         isBroadcast: Boolean(isBroadcast),
+        ...(isBroadcast ? { broadcastColor, broadcastFontSize, broadcastDurationSec, expiresAt } : {}),
         createdAt,
       },
     });
@@ -2034,17 +2143,56 @@ app.post('/api/scrabble/solo/admin-pick-letter', requireAdmin, (req: Authenticat
     res.status(400).json({ error: 'Select a valid letter A–Z.' });
     return;
   }
-  const tileId = typeof req.body?.tileId === 'string' ? req.body.tileId : '';
+  const tileId = typeof req.body?.tileId === 'string' ? req.body.tileId.trim() : '';
+  const excludedSet = new Set(
+    Array.isArray(req.body?.excludedTileIds)
+      ? (req.body.excludedTileIds as unknown[]).map((id) => String(id))
+      : []
+  );
   const newTile = createCustomTile(rawLetter);
-  const idx = tileId ? s.playerRack.findIndex((t) => t.id === tileId) : 0;
+  const idx = tileId ? s.playerRack.findIndex((t) => t.id === tileId && !excludedSet.has(t.id)) : -1;
   if (idx >= 0 && idx < s.playerRack.length) {
     s.playerRack[idx] = newTile;
   } else if (s.playerRack.length < 7) {
     s.playerRack.push(newTile);
   } else {
-    s.playerRack[0] = newTile;
+    const availableIdx = s.playerRack.findIndex((t) => !excludedSet.has(t.id));
+    s.playerRack[availableIdx >= 0 ? availableIdx : 0] = newTile;
   }
   res.json({ ...serializeSoloScrabble(s), pickedTileId: newTile.id });
+});
+
+app.post('/api/rooms/:code/scrabble/admin-pick-letter', requireAdmin, (req: AuthenticatedRequest, res) => {
+  const room = getRoom(String(req.params.code ?? ''));
+  if (!room) {
+    res.status(404).json({ error: 'Room not found.' });
+    return;
+  }
+  const playerId = String(req.body?.playerId ?? '').trim();
+  const playerToken = String(req.body?.playerToken ?? '').trim();
+  const participant = room.participants.get(playerId);
+  if (!participant || participant.token !== playerToken) {
+    res.status(403).json({ error: 'Invalid room session credentials.' });
+    return;
+  }
+  participant.isAdmin = true;
+
+  const tileId = typeof req.body?.tileId === 'string' ? req.body.tileId : undefined;
+  const letter = String(req.body?.letter ?? '');
+  const excludedTileIds = Array.isArray(req.body?.excludedTileIds)
+    ? (req.body.excludedTileIds as unknown[]).map((id) => String(id))
+    : undefined;
+
+  const result = adminPickScrabbleLetter(room, playerId, letter, tileId, excludedTileIds);
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+
+  res.json({
+    state: buildRoomSnapshot(room, playerId),
+    pickedTileId: result.pickedTileId,
+  });
 });
 
 // --- MULTIPLAYER ROOM REST ENDPOINTS ---

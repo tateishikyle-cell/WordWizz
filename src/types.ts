@@ -93,6 +93,10 @@ export interface MessageRecord {
   recipientName: string;
   body: string;
   isBroadcast?: boolean;
+  broadcastColor?: string;
+  broadcastFontSize?: 'sm' | 'md' | 'lg' | 'xl';
+  broadcastDurationSec?: number;
+  expiresAt?: number;
   createdAt: number;
 }
 
@@ -250,9 +254,19 @@ export interface ScrabbleSubMatchSummary {
   }>;
 }
 
+export interface ResetVoteSummary {
+  voteCount: number;
+  totalVoters: number;
+  requiredVotes: number;
+  percent: number;
+  myVote: boolean;
+  voterNames: string[];
+}
+
 export interface ScrabbleTeamView {
   status: 'LOBBY' | 'PLAYING' | 'FINISHED';
   roundNumber: number;
+  resetVote?: ResetVoteSummary;
   teams: ScrabbleTeamDefinition[];
   playerLeaderboard: TeamPlayerLeaderboardRow[];
   teamLeaderboard: TeamLeaderboardRow[];
@@ -321,6 +335,7 @@ export interface RoomSnapshot {
       turnNumber: number;
     }>;
     winnerName: string | null;
+    resetVote?: ResetVoteSummary;
   };
   scrabbleTeam?: ScrabbleTeamView;
   quiz?: {

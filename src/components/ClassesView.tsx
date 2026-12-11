@@ -20,6 +20,8 @@ import {
   X,
 } from 'lucide-react';
 import { playTone } from '../lib/audio';
+import { BroadcastStyleControls } from './BroadcastStyleControls';
+import type { BroadcastFontSize } from '../lib/broadcastStyles';
 import type {
   AssignmentRecord,
   AuthUser,
@@ -95,6 +97,9 @@ export function ClassesView({
   const [deletingAssignment, setDeletingAssignment] = useState(false);
   const [showClassBroadcast, setShowClassBroadcast] = useState(false);
   const [classBroadcastBody, setClassBroadcastBody] = useState('');
+  const [classBroadcastColor, setClassBroadcastColor] = useState('#B91C1C');
+  const [classBroadcastFontSize, setClassBroadcastFontSize] = useState<BroadcastFontSize>('md');
+  const [classBroadcastDurationSec, setClassBroadcastDurationSec] = useState(0);
   const [sendingClassBroadcast, setSendingClassBroadcast] = useState(false);
 
   // Teacher create class form
@@ -333,6 +338,9 @@ export function ClassesView({
           scope: 'class',
           classId: selectedClass.id,
           body: classBroadcastBody.trim(),
+          broadcastColor: classBroadcastColor,
+          broadcastFontSize: classBroadcastFontSize,
+          broadcastDurationSec: classBroadcastDurationSec,
         }),
       });
       const data = (await res.json()) as { error?: string };
@@ -824,6 +832,16 @@ export function ClassesView({
               placeholder={`Write an unrestricted announcement for ${selectedClass.name}…`}
               required
               className="w-full px-3.5 py-2.5 text-sm bg-[#FAF7F0] border border-[#E5DFD3] rounded-xl focus:outline-none focus:border-[#B91C1C]"
+            />
+            <BroadcastStyleControls
+              color={classBroadcastColor}
+              onColorChange={setClassBroadcastColor}
+              fontSize={classBroadcastFontSize}
+              onFontSizeChange={setClassBroadcastFontSize}
+              durationSec={classBroadcastDurationSec}
+              onDurationSecChange={setClassBroadcastDurationSec}
+              previewText={classBroadcastBody}
+              senderName={authUser?.name || 'Admin'}
             />
             <div className="flex justify-end gap-2">
               <button

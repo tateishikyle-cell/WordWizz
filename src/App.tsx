@@ -14,6 +14,12 @@ import { SideRail } from './components/SideRail';
 import { TeacherStudioView } from './components/TeacherStudioView';
 import { TopBar } from './components/TopBar';
 import { WinterBackdropLayer } from './components/FestiveDecor';
+import {
+  formatBroadcastRemaining,
+  getBroadcastFontClass,
+  isLightHexColor,
+  normalizeHexColor,
+} from './lib/broadcastStyles';
 import type {
   ActiveRoomSession,
   AuthUser,
@@ -40,6 +46,7 @@ export default function App() {
   // Site-wide admin broadcast banner state
   const [latestBroadcast, setLatestBroadcast] = useState<MessageRecord | null>(null);
   const [dismissedBroadcastId, setDismissedBroadcastId] = useState<string | null>(null);
+  const [, setBroadcastTick] = useState(0);
 
   // Active multiplayer room session (Contexto, Scrabble, or Quiz)
   const [activeRoom, setActiveRoom] = useState<ActiveRoomSession | null>(null);
@@ -80,9 +87,22 @@ export default function App() {
 
   useEffect(() => {
     refreshSiteBroadcasts();
-    const id = window.setInterval(refreshSiteBroadcasts, 8000);
+    const id = window.setInterval(refreshSiteBroadcasts, 3000);
     return () => clearInterval(id);
   }, [refreshSiteBroadcasts]);
+
+  useEffect(() => {
+    if (!latestBroadcast?.expiresAt || latestBroadcast.expiresAt <= 0) return;
+    const id = window.setInterval(() => {
+      if (latestBroadcast.expiresAt && Date.now() >= latestBroadcast.expiresAt) {
+        setLatestBroadcast(null);
+        refreshSiteBroadcasts();
+      } else {
+        setBroadcastTick((t) => t + 1);
+      }
+    }, 1000);
+    return () => clearInterval(id);
+  }, [latestBroadcast?.id, latestBroadcast?.expiresAt, refreshSiteBroadcasts]);
 
   const handleEnterRoom = (session: ActiveRoomSession) => {
     setActiveRoom(session);
@@ -133,30 +153,69 @@ export default function App() {
         onOpenAccountModal={() => setAccountModalOpen(true)}
       />
 
-      {latestBroadcast && latestBroadcast.id !== dismissedBroadcastId && (
-        <div
-          role="status"
-          className="bg-[#B91C1C] text-white border-b border-[#991B1B]"
-        >
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2.5 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0 text-xs sm:text-sm">
-              <Megaphone className="w-4 h-4 shrink-0 text-[#FDE047]" />
-              <p className="truncate font-semibold">
-                <span className="font-extrabold">Admin Broadcast ({latestBroadcast.senderName}):</span>{' '}
-                {latestBroadcast.body}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setDismissedBroadcastId(latestBroadcast.id)}
-              aria-label="Dismiss site announcement"
-              className="p-1 rounded-full hover:bg-white/20 shrink-0"
+      {latestBroadcast &&
+        latestBroadcast.id !== dismissedBroadcastId &&
+        (!latestBroadcast.expiresAt ||
+          latestBroadcast.expiresAt <= 0 ||
+          Date.now() < latestBroadcast.expiresAt) && (() => {
+          const bgColor = normalizeHexColor(latestBroadcast.broadcastColor);
+          const lightBg = isLightHexColor(bgColor);
+          const textColor = lightBg ? '#0F172A' : '#FFFFFF';
+          const fontClass = getBroadcastFontClass(latestBroadcast.broadcastFontSize, 'banner');
+          const hasTimer = Boolean(
+            latestBroadcast.expiresAt &&
+              latestBroadcast.expiresAt > 0 &&
+              latestBroadcast.broadcastDurationSec &&
+              latestBroadcast.broadcastDurationSec > 0
+          );
+          return (
+            <div
+              role="status"
+              style={{
+                backgroundColor: bgColor,
+                color: textColor,
+                borderColor: lightBg ? 'rgba(15, 23, 42, 0.12)' : 'rgba(0, 0, 0, 0.2)',
+              }}
+              className="border-b transition-colors"
             >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
+              <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2.5 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Megaphone
+                    className="w-4 h-4 shrink-0"
+                    style={{ color: lightBg ? '#B91C1C' : '#FDE047' }}
+                  />
+                  <p className={`font-semibold break-words ${fontClass}`}>
+                    <span className="font-extrabold">Admin Broadcast ({latestBroadcast.senderName}):</span>{' '}
+                    {latestBroadcast.body}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {hasTimer && (
+                    <span
+                      style={{
+                        backgroundColor: lightBg ? 'rgba(15, 23, 42, 0.1)' : 'rgba(255, 255, 255, 0.2)',
+                      }}
+                      className="px-2 py-0.5 rounded-full text-[11px] font-bold font-mono-num"
+                    >
+                      {formatBroadcastRemaining(
+                        latestBroadcast.expiresAt,
+                        latestBroadcast.broadcastDurationSec
+                      )}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setDismissedBroadcastId(latestBroadcast.id)}
+                    aria-label="Dismiss site announcement"
+                    className="p-1 rounded-full hover:bg-black/15 shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
       <div className="flex-1 flex">
         <SideRail

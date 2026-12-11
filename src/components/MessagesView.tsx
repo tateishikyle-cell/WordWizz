@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Megaphone, MessageSquare, Send, Trash2, User, Users } from 'lucide-react';
 import { playTone } from '../lib/audio';
+import { BroadcastStyleControls } from './BroadcastStyleControls';
+import {
+  formatBroadcastRemaining,
+  getBroadcastFontClass,
+  isLightHexColor,
+  normalizeHexColor,
+  type BroadcastFontSize,
+} from '../lib/broadcastStyles';
 import type { AuthUser, MessageRecord, MessageThread, NavTab } from '../types';
 
 interface MessagesViewProps {
@@ -25,6 +33,9 @@ export function MessagesView({
   const [messages, setMessages] = useState<MessageRecord[]>([]);
   const [draft, setDraft] = useState('');
   const [sendAsBroadcast, setSendAsBroadcast] = useState(false);
+  const [broadcastColor, setBroadcastColor] = useState('#B91C1C');
+  const [broadcastFontSize, setBroadcastFontSize] = useState<BroadcastFontSize>('md');
+  const [broadcastDurationSec, setBroadcastDurationSec] = useState(0);
   const [loadingThreads, setLoadingThreads] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -124,6 +135,9 @@ export function MessagesView({
           peerId: selectedThread.peerId,
           isBroadcast: selectedThread.channelType === 'site' || (isAdmin && sendAsBroadcast),
           body: draft.trim(),
+          ...(selectedThread.channelType === 'site' || (isAdmin && sendAsBroadcast)
+            ? { broadcastColor, broadcastFontSize, broadcastDurationSec }
+            : {}),
         }),
       });
       const data = (await res.json()) as { error?: string; message?: MessageRecord };
@@ -363,6 +377,14 @@ export function MessagesView({
                   messages.map((m) => {
                     const isMe = m.senderId === authUser.id;
                     const isBroadcastMsg = Boolean(m.isBroadcast || m.channelType === 'site');
+                    const bColor = isBroadcastMsg ? normalizeHexColor(m.broadcastColor) : '';
+                    const bLight = bColor ? isLightHexColor(bColor) : false;
+                    const bFontClass = isBroadcastMsg
+                      ? getBroadcastFontClass(m.broadcastFontSize, 'card')
+                      : 'text-sm';
+                    const bRemaining = isBroadcastMsg
+                      ? formatBroadcastRemaining(m.expiresAt, m.broadcastDurationSec)
+                      : '';
                     return (
                       <div
                         key={m.id}
@@ -372,8 +394,14 @@ export function MessagesView({
                           <span className="font-bold text-slate-700">{isMe ? 'You' : m.senderName}</span>
                           <span className="capitalize">({m.senderRole})</span>
                           {isBroadcastMsg && (
-                            <span className="px-1.5 py-0.5 text-[10px] font-extrabold bg-[#FEE2E2] text-[#B91C1C] rounded-full">
-                              BROADCAST
+                            <span
+                              style={{
+                                backgroundColor: bColor,
+                                color: bLight ? '#0F172A' : '#FFFFFF',
+                              }}
+                              className="px-1.5 py-0.5 text-[10px] font-extrabold rounded-full border border-black/10"
+                            >
+                              BROADCAST{bRemaining && bRemaining !== 'Always active' ? ` · ${bRemaining}` : ''}
                             </span>
                           )}
                           {isAdmin && (
@@ -388,9 +416,18 @@ export function MessagesView({
                           )}
                         </div>
                         <div
-                          className={`max-w-[80%] px-4 py-2.5 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap ${
+                          style={
                             isBroadcastMsg
-                              ? 'bg-[#FFF5F5] border-2 border-[#B91C1C] text-slate-900'
+                              ? {
+                                  backgroundColor: bColor,
+                                  color: bLight ? '#0F172A' : '#FFFFFF',
+                                  borderColor: bLight ? 'rgba(15, 23, 42, 0.15)' : 'rgba(0, 0, 0, 0.2)',
+                                }
+                              : undefined
+                          }
+                          className={`max-w-[80%] px-4 py-2.5 rounded-2xl leading-relaxed whitespace-pre-wrap ${bFontClass} ${
+                            isBroadcastMsg
+                              ? 'border-2 shadow-2xs'
                               : isMe
                                 ? 'bg-[#2563EB] text-white rounded-br-sm'
                                 : 'bg-[#FFFDF9] border border-[#E5DFD3] text-slate-900 rounded-bl-sm'
@@ -412,7 +449,7 @@ export function MessagesView({
               )}
 
               {canCompose ? (
-                <form onSubmit={handleSend} className="p-4 border-t border-[#E5DFD3] space-y-2 bg-[#FFFDF9]">
+                <form onSubmit={handleSend} className="p-4 border-t border-[#E5DFD3] space-y-2.5 bg-[#FFFDF9]">
                   {isAdmin && selectedThread.channelType === 'class' && (
                     <label className="inline-flex items-center gap-2 text-xs font-bold text-[#B91C1C] cursor-pointer px-1">
                       <input
@@ -423,6 +460,17 @@ export function MessagesView({
                       />
                       <span>Send as Class Broadcast (Highlighted Admin Announcement)</span>
                     </label>
+                  )}
+                  {isAdmin && (selectedThread.channelType === 'site' || sendAsBroadcast) && (
+                    <BroadcastStyleControls
+                      color={broadcastColor}
+                      onColorChange={setBroadcastColor}
+                      fontSize={broadcastFontSize}
+                      onFontSizeChange={setBroadcastFontSize}
+                      durationSec={broadcastDurationSec}
+                      onDurationSecChange={setBroadcastDurationSec}
+                      compact
+                    />
                   )}
                   <div className="flex items-end gap-2.5">
                     <textarea

@@ -1,8 +1,9 @@
 import crypto from 'crypto';
 import type { Request, Response, NextFunction } from 'express';
+import { getOrCreateSessionSecret } from './db.ts';
 import type { AuthUser } from './types.ts';
 
-const TOKEN_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const TOKEN_SECRET = getOrCreateSessionSecret();
 
 const TEACHER_CODE_SALT = 'lex-t-salt-91';
 const TEACHER_CODE_DIGEST =

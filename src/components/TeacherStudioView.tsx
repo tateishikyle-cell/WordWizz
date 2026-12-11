@@ -14,6 +14,13 @@ import {
   Users,
 } from 'lucide-react';
 import { playTone } from '../lib/audio';
+import { BroadcastStyleControls } from './BroadcastStyleControls';
+import {
+  formatBroadcastRemaining,
+  getBroadcastFontClass,
+  normalizeHexColor,
+  type BroadcastFontSize,
+} from '../lib/broadcastStyles';
 import type {
   ActiveRoomSession,
   AuthUser,
@@ -89,6 +96,9 @@ export function TeacherStudioView({
   const [broadcastScope, setBroadcastScope] = useState<'site' | 'class'>('site');
   const [broadcastClassId, setBroadcastClassId] = useState('');
   const [broadcastBody, setBroadcastBody] = useState('');
+  const [broadcastColor, setBroadcastColor] = useState('#B91C1C');
+  const [broadcastFontSize, setBroadcastFontSize] = useState<BroadcastFontSize>('md');
+  const [broadcastDurationSec, setBroadcastDurationSec] = useState(0);
   const [sendingBroadcast, setSendingBroadcast] = useState(false);
 
   // Admin create teacher form
@@ -142,7 +152,9 @@ export function TeacherStudioView({
         fetch('/api/admin/teachers', { headers: { Authorization: `Bearer ${authToken}` } }),
         fetch('/api/events'),
         fetch('/api/admin/classes', { headers: { Authorization: `Bearer ${authToken}` } }),
-        fetch('/api/broadcasts/site'),
+        fetch('/api/broadcasts/site?includeExpired=1', {
+          headers: { Authorization: `Bearer ${authToken}` },
+        }),
       ]);
       if (tRes.ok) {
         const tData = (await tRes.json()) as { teachers?: TeacherAdminRow[] };
@@ -450,6 +462,9 @@ export function TeacherStudioView({
           scope: broadcastScope,
           classId: broadcastScope === 'class' ? broadcastClassId : undefined,
           body: broadcastBody,
+          broadcastColor,
+          broadcastFontSize,
+          broadcastDurationSec,
         }),
       });
       const data = (await res.json()) as { error?: string };
@@ -1145,6 +1160,17 @@ export function TeacherStudioView({
                     className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:border-[#3B6FF5]"
                   />
 
+                  <BroadcastStyleControls
+                    color={broadcastColor}
+                    onColorChange={setBroadcastColor}
+                    fontSize={broadcastFontSize}
+                    onFontSizeChange={setBroadcastFontSize}
+                    durationSec={broadcastDurationSec}
+                    onDurationSecChange={setBroadcastDurationSec}
+                    previewText={broadcastBody}
+                    senderName={authUser.name}
+                  />
+
                   <div className="flex justify-end">
                     <button
                       type="submit"
@@ -1161,29 +1187,59 @@ export function TeacherStudioView({
                   {siteBroadcasts.length === 0 ? (
                     <p className="text-xs text-slate-500">No site-wide broadcasts posted yet.</p>
                   ) : (
-                    siteBroadcasts.map((msg) => (
-                      <div
-                        key={msg.id}
-                        className="border border-slate-200 rounded-xl p-3.5 bg-white flex items-start justify-between gap-3"
-                      >
-                        <div className="min-w-0">
-                          <p className="text-xs font-bold text-[#FB7150]">
-                            {msg.senderName} · {new Date(msg.createdAt).toLocaleString()}
-                          </p>
-                          <p className="text-sm text-slate-800 whitespace-pre-wrap break-words mt-1">
-                            {msg.body}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteBroadcast(msg.id)}
-                          aria-label="Delete broadcast"
-                          className="p-1.5 text-slate-400 hover:text-red-600 rounded-full hover:bg-red-50 shrink-0"
+                    siteBroadcasts.map((msg) => {
+                      const chipColor = normalizeHexColor(msg.broadcastColor);
+                      const remaining = formatBroadcastRemaining(msg.expiresAt, msg.broadcastDurationSec);
+                      const isExpired = remaining === 'Expired';
+                      return (
+                        <div
+                          key={msg.id}
+                          className={`border rounded-xl p-3.5 bg-white flex items-start justify-between gap-3 ${
+                            isExpired ? 'border-slate-200 opacity-70' : 'border-slate-200'
+                          }`}
                         >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    ))
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <span
+                                style={{ backgroundColor: chipColor }}
+                                className="w-3 h-3 rounded-full border border-black/15 inline-block shrink-0"
+                              />
+                              <span className="font-bold text-slate-800">{msg.senderName}</span>
+                              <span className="text-slate-400">·</span>
+                              <span className="text-slate-500">{new Date(msg.createdAt).toLocaleString()}</span>
+                              <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-slate-100 text-slate-700 uppercase">
+                                {msg.broadcastFontSize || 'md'}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 text-[10px] font-bold rounded-full ${
+                                  isExpired
+                                    ? 'bg-slate-200 text-slate-600'
+                                    : 'bg-emerald-50 text-emerald-700'
+                                }`}
+                              >
+                                {remaining}
+                              </span>
+                            </div>
+                            <p
+                              className={`text-slate-800 whitespace-pre-wrap break-words ${getBroadcastFontClass(
+                                msg.broadcastFontSize,
+                                'card'
+                              )}`}
+                            >
+                              {msg.body}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteBroadcast(msg.id)}
+                            aria-label="Delete broadcast"
+                            className="p-1.5 text-slate-400 hover:text-red-600 rounded-full hover:bg-red-50 shrink-0"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      );
+                    })
                   )}
                 </div>
               </div>
