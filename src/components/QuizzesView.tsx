@@ -68,7 +68,7 @@ export function QuizzesView({
   const [copiedCode, setCopiedCode] = useState(false);
   const [secondsLeft, setSecondsLeft] = useState(0);
 
-  const { roomState, connected, errorMsg: wsError, sendAction } = useRoomSocket(
+  const { roomState, connected, errorMsg: wsError, roomNotice, clearNotice, sendAction } = useRoomSocket(
     isQuizRoom ? activeRoom : null
   );
 
@@ -303,6 +303,18 @@ export function QuizzesView({
 
         {wsError && (
           <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3.5 py-2.5">{wsError}</p>
+        )}
+
+        {roomNotice && (
+          <div
+            role="status"
+            className="bg-blue-50 border border-blue-200 text-blue-900 rounded-lg px-3.5 py-2 flex items-center justify-between gap-3 text-sm font-medium"
+          >
+            <span>{roomNotice}</span>
+            <button type="button" onClick={clearNotice} className="text-xs font-semibold underline">
+              Dismiss
+            </button>
+          </div>
         )}
 
         {/* LOBBY */}

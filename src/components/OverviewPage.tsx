@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { BookOpen, Compass, Grid3X3, Radio, Trophy } from 'lucide-react';
+import { BookOpen, Compass, Grid3X3, Radio, Sparkles, Trophy } from 'lucide-react';
 import {
   CandyCaneAccent,
   CardHeaderSnowOverlay,
@@ -177,7 +177,7 @@ export function OverviewPage({
               {authUser ? `Welcome back, ${authUser.name}!` : 'Welcome to Word Wizz!'}
             </h1>
             <p className="text-red-50/95 text-base mt-2 leading-relaxed">
-              Play Contexto, Scrabble (Normal &amp; Team Match), and classroom English quizzes—solo or together in live rooms.
+              Play Contexto, Scrabble, Wordshake, and classroom English quizzes—solo or together in live rooms.
             </p>
             <div className="flex flex-wrap items-center gap-3 mt-5">
               <button
@@ -321,7 +321,7 @@ export function OverviewPage({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5 pt-1">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5 pt-1">
           {/* Card 1: Amber Gold — Contexto */}
           <article className="relative rounded-2xl border-2 border-[#E2A83B] bg-[#FFFBEB] p-3 flex flex-col justify-between gap-3 shadow-xs">
             <SnowCapOverlay />
@@ -380,7 +380,35 @@ export function OverviewPage({
             </div>
           </article>
 
-          {/* Card 3: Evergreen Pine — English Quizzes */}
+          {/* Card 3: Winter Cobalt — Wordshake */}
+          <article className="relative rounded-2xl border-2 border-[#3B77EE] bg-[#F4F8FF] p-3 flex flex-col justify-between gap-3 shadow-xs">
+            <SnowCapOverlay />
+            <HollySprig className="w-7 h-7 absolute -top-3 -right-2 z-20" />
+
+            <div className="relative overflow-hidden bg-gradient-to-r from-[#2563EB] to-[#4F86F7] rounded-xl px-4 py-3.5 flex items-center gap-3 text-white shadow-2xs">
+              <CardHeaderSnowOverlay />
+              <div className="relative z-10 w-10 h-10 rounded-xl bg-[#FFFDF9] flex items-center justify-center text-[#2563EB] shrink-0 shadow-xs">
+                <Sparkles className="w-5 h-5" />
+              </div>
+              <span className="relative z-10 font-extrabold text-lg">Wordshake</span>
+              <HollySprig className="w-6 h-6 absolute -bottom-1 right-1.5" />
+            </div>
+
+            <div className="bg-[#FFFDF9] rounded-xl p-4 flex-1 flex flex-col justify-between gap-4 border border-[#D4E2F2]">
+              <div>
+                <p className="text-xs font-medium text-slate-500">4×4 Grid · Solo &amp; Live Race</p>
+                <p className="text-base font-bold text-slate-900 mt-1">Timed Word Builder</p>
+                <p className="text-sm text-slate-600 mt-1">
+                  Spot English words from 16 letter tiles against the clock, solo or with friends.
+                </p>
+              </div>
+              <WinterPlayButton onClick={() => onNavigate('wordshake')}>
+                Play Now
+              </WinterPlayButton>
+            </div>
+          </article>
+
+          {/* Card 4: Evergreen Pine — English Quizzes */}
           <article className="relative rounded-2xl border-2 border-[#2E6F40] bg-[#F3FAF5] p-3 flex flex-col justify-between gap-3 shadow-xs">
             <SnowCapOverlay />
             <HollySprig className="w-8 h-8 absolute -top-3 -right-2 z-20" />

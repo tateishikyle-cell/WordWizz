@@ -7,6 +7,7 @@ import {
   Home,
   MessageSquare,
   ShieldCheck,
+  Sparkles,
 } from 'lucide-react';
 import type { NavTab } from '../types';
 import { HollySprig } from './FestiveDecor';
@@ -21,6 +22,7 @@ const RAIL_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Home }> = [
   { id: 'overview', label: 'Home', icon: Home },
   { id: 'contexto', label: 'Contexto', icon: Compass },
   { id: 'scrabble', label: 'Scrabble', icon: Grid3X3 },
+  { id: 'wordshake', label: 'Wordshake', icon: Sparkles },
   { id: 'quizzes', label: 'Quizzes', icon: BookOpen },
   { id: 'classes', label: 'Teachers & Classes', icon: GraduationCap },
   { id: 'assignments', label: 'Assignments', icon: ClipboardList },

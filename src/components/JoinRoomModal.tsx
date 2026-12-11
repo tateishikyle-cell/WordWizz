@@ -77,7 +77,7 @@ export function JoinRoomModal({ open, initialCode = '', onClose, onJoined }: Joi
               Join a Live Room
             </h2>
             <p className="text-sm text-slate-600 mt-1">
-              No account needed. Enter a room code for Contexto, Scrabble, or a live quiz.
+              No account needed. Enter a room code for Contexto, Scrabble, Wordshake, or a live quiz.
             </p>
           </div>
           <button

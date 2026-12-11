@@ -166,7 +166,16 @@ export function ScrabbleView({
 
   const isAdmin = authUser?.role === 'admin';
 
-  const { roomState, connected, errorMsg: wsError, clearError, sendAction, applyRoomState } = useRoomSocket(
+  const {
+    roomState,
+    connected,
+    errorMsg: wsError,
+    roomNotice,
+    clearError,
+    clearNotice,
+    sendAction,
+    applyRoomState,
+  } = useRoomSocket(
     isScrabbleRoom ? activeRoom : null,
     authToken
   );
@@ -849,6 +858,22 @@ export function ScrabbleView({
         </div>
       </div>
 
+      {isScrabbleRoom && roomNotice && (
+        <div
+          role="status"
+          className="bg-blue-50 border border-blue-200 text-blue-900 rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 text-sm font-medium"
+        >
+          <span>{roomNotice}</span>
+          <button
+            type="button"
+            onClick={clearNotice}
+            className="text-xs font-semibold underline shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* INITIAL 2-OPTION CHOOSER: NORMAL VS TEAM MATCH */}
       {!isScrabbleRoom && variant === null && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2">
@@ -1376,9 +1401,9 @@ export function ScrabbleView({
                         <p className="text-xs text-slate-500">No moves played yet at this table.</p>
                       ) : (
                         <div className="space-y-1.5 max-h-72 overflow-y-auto">
-                          {[...inspectedMatch.moveLog].reverse().map((mv) => (
+                          {[...inspectedMatch.moveLog].reverse().map((mv, idx) => (
                             <div
-                              key={mv.turnNumber}
+                              key={`${mv.turnNumber}-${idx}-${mv.playerId}-${mv.type}`}
                               className="flex items-center justify-between text-xs border-b border-[#E5DFD3] pb-1.5"
                             >
                               <span className="text-slate-800">
@@ -1387,7 +1412,9 @@ export function ScrabbleView({
                                   ? mv.words.join(', ')
                                   : mv.type === 'swap'
                                     ? 'Swapped'
-                                    : 'Passed'}
+                                    : mv.type === 'leave'
+                                      ? 'Left the game'
+                                      : 'Passed'}
                               </span>
                               <span className="font-mono-num font-bold text-slate-900">
                                 {mv.score > 0 ? `+${mv.score}` : '—'}
@@ -1996,14 +2023,20 @@ export function ScrabbleView({
                       <p className="text-xs text-slate-500">Place the opening word across the center star (★).</p>
                     ) : (
                       <div className="space-y-2 max-h-52 overflow-y-auto">
-                        {[...myTeamMatch.moveLog].reverse().map((m) => (
+                        {[...myTeamMatch.moveLog].reverse().map((m, idx) => (
                           <div
-                            key={m.turnNumber}
+                            key={`${m.turnNumber}-${idx}-${m.playerId}-${m.type}`}
                             className="flex items-center justify-between text-xs border-b border-[#EFE8DC] pb-1.5"
                           >
                             <span className="text-slate-800">
                               <span className="font-semibold">{m.playerName}</span>:{' '}
-                              {m.type === 'play' ? m.words.join(', ') : m.type === 'swap' ? 'Swapped' : 'Passed'}
+                              {m.type === 'play'
+                                ? m.words.join(', ')
+                                : m.type === 'swap'
+                                  ? 'Swapped'
+                                  : m.type === 'leave'
+                                    ? 'Left the game'
+                                    : 'Passed'}
                             </span>
                             <span className="font-mono-num font-semibold text-slate-900">
                               {m.score > 0 ? `+${m.score}` : '—'}
@@ -2189,14 +2222,20 @@ export function ScrabbleView({
                         <p className="text-xs text-slate-500">Place the opening word across the center star.</p>
                       ) : (
                         <div className="space-y-2 max-h-60 overflow-y-auto">
-                          {[...roomState.scrabble.moveLog].reverse().map((m) => (
+                          {[...roomState.scrabble.moveLog].reverse().map((m, idx) => (
                             <div
-                              key={m.turnNumber}
+                              key={`${m.turnNumber}-${idx}-${m.playerId}-${m.type}`}
                               className="flex items-center justify-between text-xs border-b border-[#EFE8DC] pb-1.5"
                             >
                               <span className="text-slate-800">
                                 <span className="font-semibold">{m.playerName}</span>:{' '}
-                                {m.type === 'play' ? m.words.join(', ') : m.type === 'swap' ? 'Swapped' : 'Passed'}
+                                {m.type === 'play'
+                                  ? m.words.join(', ')
+                                  : m.type === 'swap'
+                                    ? 'Swapped'
+                                    : m.type === 'leave'
+                                      ? 'Left the game'
+                                      : 'Passed'}
                               </span>
                               <span className="font-mono-num font-semibold text-slate-900">
                                 {m.score > 0 ? `+${m.score}` : '—'}

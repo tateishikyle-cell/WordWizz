@@ -13,7 +13,9 @@ import { ScrabbleView } from './components/ScrabbleView';
 import { SideRail } from './components/SideRail';
 import { TeacherStudioView } from './components/TeacherStudioView';
 import { TopBar } from './components/TopBar';
+import { WordshakeView } from './components/WordshakeView';
 import { WinterBackdropLayer } from './components/FestiveDecor';
+import { notifyLeaveRoom } from './lib/useRoomSocket';
 import {
   formatBroadcastRemaining,
   getBroadcastFontClass,
@@ -104,15 +106,28 @@ export default function App() {
     return () => clearInterval(id);
   }, [latestBroadcast?.id, latestBroadcast?.expiresAt, refreshSiteBroadcasts]);
 
+  useEffect(() => {
+    if (!activeRoom) return;
+    const handlePageHide = () => {
+      notifyLeaveRoom(activeRoom);
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    return () => window.removeEventListener('pagehide', handlePageHide);
+  }, [activeRoom]);
+
   const handleEnterRoom = (session: ActiveRoomSession) => {
     setActiveRoom(session);
     const mode = session.initialState.mode;
     if (mode === 'contexto') setActiveTab('contexto');
     else if (mode === 'scrabble') setActiveTab('scrabble');
+    else if (mode === 'wordshake') setActiveTab('wordshake');
     else setActiveTab('quizzes');
   };
 
   const handleLeaveRoom = () => {
+    if (activeRoom) {
+      notifyLeaveRoom(activeRoom);
+    }
     setActiveRoom(null);
   };
 
@@ -247,6 +262,15 @@ export default function App() {
               <ScrabbleView
                 authUser={authUser}
                 authToken={authToken}
+                activeRoom={activeRoom}
+                onEnterRoom={handleEnterRoom}
+                onLeaveRoom={handleLeaveRoom}
+              />
+            )}
+
+            {activeTab === 'wordshake' && (
+              <WordshakeView
+                authUser={authUser}
                 activeRoom={activeRoom}
                 onEnterRoom={handleEnterRoom}
                 onLeaveRoom={handleLeaveRoom}

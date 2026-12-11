@@ -22,6 +22,11 @@ import { isValidEnglishWord, pickRandomContextoWord } from './server/dictionary.
 import { lookupBookContextOnWeb } from './server/bookSearch.ts';
 import { pickContextoHintWord, scoreContextoGuess } from './server/contextoEngine.ts';
 import {
+  canBuildWordFromGrid,
+  generateWordshakeGrid,
+  scoreWordshakeWord,
+} from './server/wordshakeEngine.ts';
+import {
   adminPickScrabbleLetter,
   attachSocketToRoom,
   buildRoomSnapshot,
@@ -30,6 +35,7 @@ import {
   getRoom,
   handleRoomMessage,
   joinRoom,
+  removeParticipantFromRoom,
   type GameRoom,
   type RoomMode,
 } from './server/rooms.ts';
@@ -1611,7 +1617,7 @@ app.post('/api/admin/events', requireAdmin, (req: AuthenticatedRequest, res) => 
       res.status(400).json({ error: 'Event title is required.' });
       return;
     }
-    if (!['quiz', 'contexto', 'scrabble'].includes(mode)) {
+    if (!['quiz', 'contexto', 'scrabble', 'wordshake'].includes(mode)) {
       res.status(400).json({ error: 'Select a valid event game mode.' });
       return;
     }
@@ -2195,12 +2201,120 @@ app.post('/api/rooms/:code/scrabble/admin-pick-letter', requireAdmin, (req: Auth
   });
 });
 
+// --- WORDSHAKE SOLO SPRINT ENDPOINTS ---
+
+interface SoloWordshakeSession {
+  id: string;
+  grid: string[];
+  durationSec: number;
+  endsAt: number;
+  score: number;
+  words: Array<{ word: string; points: number }>;
+  status: 'PLAYING' | 'FINISHED';
+}
+
+const soloWordshakeSessions = new Map<string, SoloWordshakeSession>();
+
+app.post('/api/wordshake/solo/start', (req, res) => {
+  const rawDuration = Number(req.body?.durationSec);
+  const durationSec = Number.isFinite(rawDuration)
+    ? Math.max(60, Math.min(600, Math.round(rawDuration)))
+    : 180;
+  const session: SoloWordshakeSession = {
+    id: `wsh-${crypto.randomBytes(6).toString('hex')}`,
+    grid: generateWordshakeGrid(),
+    durationSec,
+    endsAt: Date.now() + durationSec * 1000,
+    score: 0,
+    words: [],
+    status: 'PLAYING',
+  };
+  soloWordshakeSessions.set(session.id, session);
+  res.json({
+    sessionId: session.id,
+    grid: session.grid,
+    durationSec: session.durationSec,
+    endsAt: session.endsAt,
+    score: session.score,
+    words: session.words,
+    status: session.status,
+  });
+});
+
+app.post('/api/wordshake/solo/submit', (req, res) => {
+  const s = soloWordshakeSessions.get(String(req.body?.sessionId ?? ''));
+  if (!s) {
+    res.status(404).json({ error: 'Wordshake session not found.' });
+    return;
+  }
+  if (s.status !== 'PLAYING' || Date.now() > s.endsAt + 1200) {
+    s.status = 'FINISHED';
+    res.status(400).json({ error: 'Time is up! Start a new Wordshake sprint.' });
+    return;
+  }
+
+  const raw = String(req.body?.word ?? '').trim();
+  const lower = raw.toLowerCase();
+  const upper = raw.toUpperCase();
+
+  if (!/^[a-z]{3,16}$/.test(lower)) {
+    res.status(400).json({ error: 'Words must be 3 to 16 letters long.' });
+    return;
+  }
+  if (!canBuildWordFromGrid(s.grid, upper)) {
+    res.status(400).json({ error: `"${upper}" cannot be formed from the current 4×4 grid.` });
+    return;
+  }
+  if (s.words.some((w) => w.word === upper)) {
+    res.status(400).json({ error: `You already found "${upper}".` });
+    return;
+  }
+  if (!isValidEnglishWord(lower)) {
+    res.status(400).json({ error: `"${upper}" was not found in our English dictionary.` });
+    return;
+  }
+
+  const points = scoreWordshakeWord(lower);
+  const entry = { word: upper, points };
+  s.words.unshift(entry);
+  s.score += points;
+
+  res.json({
+    sessionId: s.id,
+    grid: s.grid,
+    durationSec: s.durationSec,
+    endsAt: s.endsAt,
+    score: s.score,
+    words: s.words,
+    status: s.status,
+    accepted: entry,
+  });
+});
+
+app.post('/api/wordshake/solo/finish', (req, res) => {
+  const s = soloWordshakeSessions.get(String(req.body?.sessionId ?? ''));
+  if (!s) {
+    res.status(404).json({ error: 'Wordshake session not found.' });
+    return;
+  }
+  s.status = 'FINISHED';
+  res.json({
+    sessionId: s.id,
+    grid: s.grid,
+    durationSec: s.durationSec,
+    endsAt: s.endsAt,
+    score: s.score,
+    words: s.words,
+    status: s.status,
+  });
+});
+
 // --- MULTIPLAYER ROOM REST ENDPOINTS ---
 
 app.post('/api/rooms/create', (req, res) => {
   try {
     const mode = req.body?.mode as RoomMode;
-    if (!['contexto', 'scrabble', 'quiz'].includes(mode)) {
+    if (!['contexto', 'scrabble', 'quiz', 'wordshake'].includes(mode)) {
       res.status(400).json({ error: 'Invalid room mode.' });
       return;
     }
@@ -2215,6 +2329,7 @@ app.post('/api/rooms/create', (req, res) => {
       scrabbleVariant: req.body?.scrabbleVariant === 'team' ? 'team' : 'normal',
       teamCount: req.body?.teamCount,
       teamNames: Array.isArray(req.body?.teamNames) ? req.body.teamNames : undefined,
+      wordshakeDurationSec: req.body?.wordshakeDurationSec,
     });
     res.status(201).json({
       code: room.code,
@@ -2252,6 +2367,23 @@ app.post('/api/rooms/join', (req, res) => {
     const message = err instanceof Error ? err.message : 'Unable to join room.';
     res.status(404).json({ error: message });
   }
+});
+
+app.post('/api/rooms/:code/leave', (req, res) => {
+  const room = getRoom(String(req.params.code ?? ''));
+  if (!room) {
+    res.json({ ok: true });
+    return;
+  }
+  const playerId = String(req.body?.playerId ?? '').trim();
+  const playerToken = String(req.body?.playerToken ?? '').trim();
+  const participant = room.participants.get(playerId);
+  if (!participant || participant.token !== playerToken) {
+    res.status(403).json({ error: 'Invalid room session credentials.' });
+    return;
+  }
+  removeParticipantFromRoom(room, playerId, 'left');
+  res.json({ ok: true });
 });
 
 // --- HTTP + WEBSOCKET + VITE MIDDLEWARE ---
@@ -2292,6 +2424,15 @@ async function startServer() {
 
         if (!attachedRoom || !attachedPlayerId) {
           ws.send(JSON.stringify({ type: 'room:error', message: 'Not connected to a room session.' }));
+          return;
+        }
+
+        if (msg.type === 'room:leave') {
+          const roomToLeave = attachedRoom;
+          const pidToLeave = attachedPlayerId;
+          attachedRoom = null;
+          attachedPlayerId = null;
+          removeParticipantFromRoom(roomToLeave, pidToLeave, 'left');
           return;
         }
 

@@ -14,9 +14,14 @@ import {
   findBestBotMove,
   validateAndScoreMove,
 } from './scrabbleEngine.ts';
+import {
+  canBuildWordFromGrid,
+  generateWordshakeGrid,
+  scoreWordshakeWord,
+} from './wordshakeEngine.ts';
 import type { BoardCell, QuizRecord, ScrabbleTile, TilePlacement } from './types.ts';
 
-export type RoomMode = 'contexto' | 'scrabble' | 'quiz';
+export type RoomMode = 'contexto' | 'scrabble' | 'quiz' | 'wordshake';
 
 export interface RoomParticipant {
   id: string;
@@ -49,7 +54,7 @@ export interface ContextoGuessEntry {
 export interface ScrabbleMoveLog {
   playerId: string;
   playerName: string;
-  type: 'play' | 'swap' | 'pass';
+  type: 'play' | 'swap' | 'pass' | 'leave';
   words: string[];
   score: number;
   turnNumber: number;
@@ -126,9 +131,33 @@ export interface GameRoom {
     answersThisQuestion: Map<string, { optionIndex: number; answeredAt: number }>;
     timerHandle?: NodeJS.Timeout;
   };
+  wordshake?: {
+    status: 'LOBBY' | 'PLAYING' | 'FINISHED';
+    grid: string[];
+    roundNumber: number;
+    durationSec: number;
+    endsAt: number | null;
+    playerWords: Map<string, Array<{ word: string; points: number }>>;
+    timerHandle?: NodeJS.Timeout;
+  };
 }
 
 const rooms = new Map<string, GameRoom>();
+const pendingDisconnectTimers = new Map<string, NodeJS.Timeout>();
+const DISCONNECT_LEAVE_GRACE_MS = 4500;
+
+function disconnectTimerKey(roomCode: string, playerId: string): string {
+  return `${roomCode}:${playerId}`;
+}
+
+function clearPendingDisconnect(roomCode: string, playerId: string) {
+  const key = disconnectTimerKey(roomCode, playerId);
+  const timer = pendingDisconnectTimers.get(key);
+  if (timer) {
+    clearTimeout(timer);
+    pendingDisconnectTimers.delete(key);
+  }
+}
 
 function generateRoomCode(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -156,6 +185,7 @@ export function createRoom(params: {
   scrabbleVariant?: 'normal' | 'team';
   teamCount?: number;
   teamNames?: string[];
+  wordshakeDurationSec?: number;
 }): { room: GameRoom; playerId: string; playerToken: string } {
   const code = generateRoomCode();
   const hostId = `p-${crypto.randomBytes(6).toString('hex')}`;
@@ -189,7 +219,9 @@ export function createRoom(params: {
         ? scrabbleVariant === 'team'
           ? 'Scrabble Team Tournament'
           : 'Scrabble Table Match'
-        : 'Live English Quiz';
+        : params.mode === 'wordshake'
+          ? 'Wordshake 4×4 Sprint'
+          : 'Live English Quiz';
 
   const room: GameRoom = {
     code,
@@ -263,6 +295,19 @@ export function createRoom(params: {
       questionIndex: 0,
       questionEndsAt: null,
       answersThisQuestion: new Map(),
+    };
+  } else if (params.mode === 'wordshake') {
+    const rawDuration = Number(params.wordshakeDurationSec);
+    const durationSec = Number.isFinite(rawDuration)
+      ? Math.max(60, Math.min(600, Math.round(rawDuration)))
+      : 180;
+    room.wordshake = {
+      status: 'LOBBY',
+      grid: generateWordshakeGrid(),
+      roundNumber: 0,
+      durationSec,
+      endsAt: null,
+      playerWords: new Map([[hostId, []]]),
     };
   }
 
@@ -354,6 +399,9 @@ export function joinRoom(
   if (room.mode === 'scrabble' && room.scrabbleVariant !== 'team' && room.scrabble) {
     room.scrabble.turnOrder.push(playerId);
   }
+  if (room.mode === 'wordshake' && room.wordshake) {
+    room.wordshake.playerWords.set(playerId, []);
+  }
 
   return { room, playerId, playerToken };
 }
@@ -444,6 +492,101 @@ function resetNormalBoardAndLetters(room: GameRoom) {
   for (const p of room.participants.values()) {
     p.score = 0;
     p.rack = drawTiles(sc.bag, 7);
+  }
+}
+
+function finalizeTeamSubMatchIfDone(
+  room: GameRoom,
+  tm: NonNullable<GameRoom['scrabbleTeam']>,
+  subMatch: TeamSubMatch
+) {
+  if (subMatch.botTimer) {
+    clearTimeout(subMatch.botTimer);
+    subMatch.botTimer = undefined;
+  }
+  const scores: Array<{ id: string | null; name: string; score: number }> = subMatch.playerIds.map((pid) => ({
+    id: pid,
+    name: room.participants.get(pid)?.name || 'Player',
+    score: subMatch.playerMatchScores.get(pid) ?? 0,
+  }));
+  if (subMatch.isBotMatch) {
+    scores.push({ id: null, name: subMatch.botName || 'Holly Bot', score: subMatch.botScore });
+  }
+  scores.sort((a, b) => b.score - a.score);
+  subMatch.status = 'FINISHED';
+  subMatch.winnerName = scores[0]?.name || 'Tie';
+  if (scores[0]?.id) {
+    const w = room.participants.get(scores[0].id);
+    if (w) w.wins += 1;
+  }
+  const allFinished = Array.from(tm.matches.values()).every((m) => m.status === 'FINISHED');
+  if (allFinished) {
+    tm.status = 'FINISHED';
+  }
+}
+
+function scheduleTeamBotTurn(room: GameRoom, subMatch: TeamSubMatch) {
+  const tm = room.scrabbleTeam;
+  if (!tm) return;
+  if (
+    subMatch.status === 'PLAYING' &&
+    subMatch.isBotMatch &&
+    subMatch.botPlayerId &&
+    subMatch.turnOrder[subMatch.currentTurnIndex] === subMatch.botPlayerId
+  ) {
+    if (subMatch.botTimer) {
+      clearTimeout(subMatch.botTimer);
+    }
+    subMatch.botTimer = setTimeout(() => {
+      if (subMatch.status !== 'PLAYING' || !subMatch.botPlayerId) return;
+      const botMove = findBestBotMove(subMatch.board, subMatch.botRack, subMatch.botDifficulty);
+      if (botMove) {
+        applyPlacementsToBoard(subMatch.board, botMove.placements, subMatch.botPlayerId, subMatch.turnNumber);
+        const used = new Set(botMove.placements.map((p) => p.tile.id));
+        subMatch.botRack = subMatch.botRack.filter((t) => !used.has(t.id));
+        subMatch.botRack.push(...drawUnlimitedTiles(botMove.placements.length));
+        subMatch.botScore += botMove.score;
+        subMatch.consecutivePasses = 0;
+        subMatch.moveLog.push({
+          playerId: subMatch.botPlayerId,
+          playerName: subMatch.botName || 'Holly Bot',
+          type: 'play',
+          words: botMove.wordsFormed.map((w) => w.word),
+          score: botMove.score,
+          turnNumber: subMatch.turnNumber,
+        });
+      } else if (subMatch.botRack.length > 0) {
+        const swapCount = Math.min(3, subMatch.botRack.length);
+        subMatch.botRack.splice(0, swapCount);
+        subMatch.botRack.push(...drawUnlimitedTiles(swapCount));
+        subMatch.consecutivePasses += 1;
+        subMatch.moveLog.push({
+          playerId: subMatch.botPlayerId,
+          playerName: subMatch.botName || 'Holly Bot',
+          type: 'swap',
+          words: [],
+          score: 0,
+          turnNumber: subMatch.turnNumber,
+        });
+      } else {
+        subMatch.consecutivePasses += 1;
+        subMatch.moveLog.push({
+          playerId: subMatch.botPlayerId,
+          playerName: subMatch.botName || 'Holly Bot',
+          type: 'pass',
+          words: [],
+          score: 0,
+          turnNumber: subMatch.turnNumber,
+        });
+      }
+      subMatch.turnNumber += 1;
+      if (subMatch.consecutivePasses >= 4) {
+        finalizeTeamSubMatchIfDone(room, tm, subMatch);
+      } else {
+        subMatch.currentTurnIndex = (subMatch.currentTurnIndex + 1) % subMatch.turnOrder.length;
+      }
+      broadcastRoom(room);
+    }, 650);
   }
 }
 
@@ -725,6 +868,30 @@ export function buildRoomSnapshot(room: GameRoom, forPlayerId: string) {
     };
   }
 
+  if (room.mode === 'wordshake' && room.wordshake) {
+    const wsState = room.wordshake;
+    const myWords = wsState.playerWords.get(forPlayerId) ?? [];
+    return {
+      code: room.code,
+      mode: room.mode,
+      title: room.title,
+      hostId: room.hostId,
+      myPlayerId: forPlayerId,
+      participants: [...participants].sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        return b.guessCount - a.guessCount;
+      }),
+      wordshake: {
+        status: wsState.status,
+        grid: wsState.status === 'LOBBY' ? [] : wsState.grid,
+        roundNumber: wsState.roundNumber,
+        durationSec: wsState.durationSec,
+        endsAt: wsState.endsAt,
+        myWords,
+      },
+    };
+  }
+
   return {
     code: room.code,
     mode: room.mode,
@@ -780,6 +947,7 @@ export function attachSocketToRoom(
     }
   }
 
+  clearPendingDisconnect(room.code, playerId);
   participant.connected = true;
   room.sockets.set(playerId, ws);
   broadcastRoom(room);
@@ -842,12 +1010,219 @@ export function adminPickScrabbleLetter(
   return { ok: true, pickedTileId: newTile.id };
 }
 
+export function removeParticipantFromRoom(
+  room: GameRoom,
+  playerId: string,
+  reason: 'left' | 'disconnected' = 'left'
+): boolean {
+  clearPendingDisconnect(room.code, playerId);
+  const player = room.participants.get(playerId);
+  if (!player) return false;
+
+  room.sockets.delete(playerId);
+  room.participants.delete(playerId);
+
+  if (room.participants.size === 0) {
+    if (room.quiz?.timerHandle) {
+      clearTimeout(room.quiz.timerHandle);
+      room.quiz.timerHandle = undefined;
+    }
+    if (room.wordshake?.timerHandle) {
+      clearTimeout(room.wordshake.timerHandle);
+      room.wordshake.timerHandle = undefined;
+    }
+    if (room.scrabbleTeam) {
+      for (const m of room.scrabbleTeam.matches.values()) {
+        if (m.botTimer) {
+          clearTimeout(m.botTimer);
+          m.botTimer = undefined;
+        }
+      }
+    }
+    rooms.delete(room.code);
+    return true;
+  }
+
+  // Reassign host if the host left (avoid hijacking an active team player's board during PLAYING)
+  if (room.hostId === playerId) {
+    const remaining = Array.from(room.participants.values());
+    const teamPlaying = room.mode === 'scrabble' && room.scrabbleVariant === 'team' && room.scrabbleTeam?.status === 'PLAYING';
+    const candidate =
+      remaining.find((p) => p.connected && (!teamPlaying || !p.matchId)) ||
+      remaining.find((p) => !teamPlaying || !p.matchId);
+    if (candidate) {
+      for (const p of remaining) p.isHost = false;
+      candidate.isHost = true;
+      room.hostId = candidate.id;
+    }
+  }
+
+  let boardResetEvent = false;
+  let noticeDetail = '';
+
+  if (room.mode === 'contexto' && room.contexto) {
+    room.contexto.playerGuesses.delete(playerId);
+  }
+
+  if (room.mode === 'scrabble' && room.scrabbleVariant !== 'team' && room.scrabble) {
+    const sc = room.scrabble;
+    sc.resetVotes.delete(playerId);
+
+    if (player.rack.length > 0) {
+      sc.bag.push(...player.rack);
+      for (let i = sc.bag.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [sc.bag[i], sc.bag[j]] = [sc.bag[j], sc.bag[i]];
+      }
+    }
+
+    const removedIdx = sc.turnOrder.indexOf(playerId);
+    if (removedIdx !== -1) {
+      sc.turnOrder.splice(removedIdx, 1);
+      if (sc.turnOrder.length === 0) {
+        sc.currentTurnIndex = 0;
+      } else {
+        if (removedIdx < sc.currentTurnIndex) {
+          sc.currentTurnIndex -= 1;
+        }
+        sc.currentTurnIndex = sc.currentTurnIndex % sc.turnOrder.length;
+      }
+    }
+
+    if (sc.status === 'PLAYING') {
+      sc.moveLog.push({
+        playerId,
+        playerName: player.name,
+        type: 'leave',
+        words: [],
+        score: 0,
+        turnNumber: sc.turnNumber,
+      });
+      sc.turnNumber += 1;
+
+      if (sc.turnOrder.length <= 1) {
+        sc.status = 'FINISHED';
+        const remainingTop = Array.from(room.participants.values()).sort((a, b) => b.score - a.score)[0];
+        sc.winnerName = remainingTop ? remainingTop.name : player.name;
+        noticeDetail = `${player.name} left the table — match finished.`;
+      } else {
+        const eligible = getEligibleResetVoterIds(room, false);
+        const summary = buildResetVoteSummary(room, eligible, sc.resetVotes, '');
+        if (eligible.length > 0 && summary.voteCount >= summary.requiredVotes) {
+          resetNormalBoardAndLetters(room);
+          boardResetEvent = true;
+        }
+      }
+    }
+  }
+
+  if (room.mode === 'scrabble' && room.scrabbleVariant === 'team' && room.scrabbleTeam) {
+    const tm = room.scrabbleTeam;
+    tm.resetVotes.delete(playerId);
+
+    if (tm.status !== 'LOBBY' && player.matchId) {
+      const subMatch = tm.matches.get(player.matchId);
+      if (subMatch) {
+        subMatch.playerIds = subMatch.playerIds.filter((id) => id !== playerId);
+
+        if (subMatch.status === 'PLAYING') {
+          subMatch.moveLog.push({
+            playerId,
+            playerName: player.name,
+            type: 'leave',
+            words: [],
+            score: 0,
+            turnNumber: subMatch.turnNumber,
+          });
+          subMatch.turnNumber += 1;
+
+          if (subMatch.playerIds.length === 1 && !subMatch.isBotMatch) {
+            const botId = `bot-${subMatch.id}`;
+            subMatch.isBotMatch = true;
+            subMatch.botPlayerId = botId;
+            subMatch.botName = 'Holly Bot';
+            subMatch.botScore = subMatch.playerMatchScores.get(playerId) ?? 0;
+            subMatch.botRack = player.rack.length > 0 ? [...player.rack] : drawUnlimitedTiles(7);
+
+            const turnIdx = subMatch.turnOrder.indexOf(playerId);
+            if (turnIdx !== -1) {
+              subMatch.turnOrder[turnIdx] = botId;
+            } else {
+              subMatch.turnOrder.push(botId);
+            }
+            noticeDetail = `${player.name} left — Holly Bot stepped in to continue your 1v1 table.`;
+            scheduleTeamBotTurn(room, subMatch);
+          } else if (subMatch.playerIds.length === 0) {
+            if (subMatch.botTimer) {
+              clearTimeout(subMatch.botTimer);
+              subMatch.botTimer = undefined;
+            }
+            subMatch.status = 'FINISHED';
+            subMatch.winnerName = subMatch.isBotMatch ? subMatch.botName || 'Holly Bot' : 'Ended';
+            const allFinished = Array.from(tm.matches.values()).every((m) => m.status === 'FINISHED');
+            if (allFinished) {
+              tm.status = 'FINISHED';
+            }
+          } else {
+            const turnIdx = subMatch.turnOrder.indexOf(playerId);
+            if (turnIdx !== -1) {
+              subMatch.turnOrder.splice(turnIdx, 1);
+              if (turnIdx < subMatch.currentTurnIndex) {
+                subMatch.currentTurnIndex -= 1;
+              }
+              subMatch.currentTurnIndex =
+                subMatch.turnOrder.length > 0 ? subMatch.currentTurnIndex % subMatch.turnOrder.length : 0;
+            }
+          }
+        }
+      }
+
+      const eligible = getEligibleResetVoterIds(room, true);
+      const summary = buildResetVoteSummary(room, eligible, tm.resetVotes, '');
+      if (eligible.length > 0 && summary.voteCount >= summary.requiredVotes) {
+        resetTeamBoardsAndLetters(room);
+        boardResetEvent = true;
+      }
+    }
+  }
+
+  if (room.mode === 'quiz' && room.quiz) {
+    room.quiz.answersThisQuestion.delete(playerId);
+    if (room.quiz.phase === 'QUESTION') {
+      const connectedPlayers = Array.from(room.participants.values()).filter((p) => p.connected);
+      const allAnswered =
+        connectedPlayers.length > 0 &&
+        connectedPlayers.every((p) => room.quiz?.answersThisQuestion.has(p.id));
+      if (allAnswered) {
+        finalizeQuizQuestion(room);
+      }
+    }
+  }
+
+  if (room.mode === 'wordshake' && room.wordshake) {
+    room.wordshake.playerWords.delete(playerId);
+  }
+
+  broadcastRoom(room, {
+    type: boardResetEvent ? 'scrabble:board_reset' : 'room:player_left',
+    payload: {
+      playerId,
+      playerName: player.name,
+      reason,
+      message:
+        noticeDetail ||
+        `${player.name} ${reason === 'left' ? 'left the game.' : 'disconnected from the game.'}`,
+    },
+  });
+  return true;
+}
+
 export function detachSocket(room: GameRoom | null, playerId: string | null) {
   if (!room || !playerId) return;
   const p = room.participants.get(playerId);
-  if (p) {
-    p.connected = false;
-  }
+  if (!p) return;
+
+  p.connected = false;
   room.sockets.delete(playerId);
 
   let boardResetEvent = false;
@@ -871,6 +1246,19 @@ export function detachSocket(room: GameRoom | null, playerId: string | null) {
   }
 
   broadcastRoom(room, boardResetEvent ? { type: 'scrabble:board_reset' } : undefined);
+
+  // If the disconnected socket doesn't reconnect within the grace window, treat them as having left
+  clearPendingDisconnect(room.code, playerId);
+  const key = disconnectTimerKey(room.code, playerId);
+  const timer = setTimeout(() => {
+    pendingDisconnectTimers.delete(key);
+    const liveRoom = rooms.get(room.code);
+    const participant = liveRoom?.participants.get(playerId);
+    if (liveRoom && participant && !participant.connected) {
+      removeParticipantFromRoom(liveRoom, playerId, 'disconnected');
+    }
+  }, DISCONNECT_LEAVE_GRACE_MS);
+  pendingDisconnectTimers.set(key, timer);
 }
 
 function finalizeQuizQuestion(room: GameRoom) {
@@ -1261,94 +1649,8 @@ export async function handleRoomMessage(
         return;
       }
 
-      const finalizeSubMatchIfDone = () => {
-        const scores: Array<{ id: string | null; name: string; score: number }> = subMatch.playerIds.map(
-          (pid) => ({
-            id: pid,
-            name: room.participants.get(pid)?.name || 'Player',
-            score: subMatch.playerMatchScores.get(pid) ?? 0,
-          })
-        );
-        if (subMatch.isBotMatch) {
-          scores.push({ id: null, name: subMatch.botName || 'Holly Bot', score: subMatch.botScore });
-        }
-        scores.sort((a, b) => b.score - a.score);
-        subMatch.status = 'FINISHED';
-        subMatch.winnerName = scores[0]?.name || 'Tie';
-        if (scores[0]?.id) {
-          const w = room.participants.get(scores[0].id);
-          if (w) w.wins += 1;
-        }
-        const allFinished = Array.from(tm.matches.values()).every((m) => m.status === 'FINISHED');
-        if (allFinished) {
-          tm.status = 'FINISHED';
-        }
-      };
-
-      const scheduleBotIfNeeded = () => {
-        if (
-          subMatch.status === 'PLAYING' &&
-          subMatch.isBotMatch &&
-          subMatch.botPlayerId &&
-          subMatch.turnOrder[subMatch.currentTurnIndex] === subMatch.botPlayerId
-        ) {
-          subMatch.botTimer = setTimeout(() => {
-            if (subMatch.status !== 'PLAYING' || !subMatch.botPlayerId) return;
-            const botMove = findBestBotMove(subMatch.board, subMatch.botRack, subMatch.botDifficulty);
-            if (botMove) {
-              applyPlacementsToBoard(
-                subMatch.board,
-                botMove.placements,
-                subMatch.botPlayerId,
-                subMatch.turnNumber
-              );
-              const used = new Set(botMove.placements.map((p) => p.tile.id));
-              subMatch.botRack = subMatch.botRack.filter((t) => !used.has(t.id));
-              subMatch.botRack.push(...drawUnlimitedTiles(botMove.placements.length));
-              subMatch.botScore += botMove.score;
-              subMatch.consecutivePasses = 0;
-              subMatch.moveLog.push({
-                playerId: subMatch.botPlayerId,
-                playerName: subMatch.botName || 'Holly Bot',
-                type: 'play',
-                words: botMove.wordsFormed.map((w) => w.word),
-                score: botMove.score,
-                turnNumber: subMatch.turnNumber,
-              });
-            } else if (subMatch.botRack.length > 0) {
-              const swapCount = Math.min(3, subMatch.botRack.length);
-              subMatch.botRack.splice(0, swapCount);
-              subMatch.botRack.push(...drawUnlimitedTiles(swapCount));
-              subMatch.consecutivePasses += 1;
-              subMatch.moveLog.push({
-                playerId: subMatch.botPlayerId,
-                playerName: subMatch.botName || 'Holly Bot',
-                type: 'swap',
-                words: [],
-                score: 0,
-                turnNumber: subMatch.turnNumber,
-              });
-            } else {
-              subMatch.consecutivePasses += 1;
-              subMatch.moveLog.push({
-                playerId: subMatch.botPlayerId,
-                playerName: subMatch.botName || 'Holly Bot',
-                type: 'pass',
-                words: [],
-                score: 0,
-                turnNumber: subMatch.turnNumber,
-              });
-            }
-            subMatch.turnNumber += 1;
-            if (subMatch.consecutivePasses >= 4) {
-              finalizeSubMatchIfDone();
-            } else {
-              subMatch.currentTurnIndex = (subMatch.currentTurnIndex + 1) % subMatch.turnOrder.length;
-            }
-            broadcastRoom(room);
-          }, 650);
-        }
-      };
+      const finalizeSubMatchIfDone = () => finalizeTeamSubMatchIfDone(room, tm, subMatch);
+      const scheduleBotIfNeeded = () => scheduleTeamBotTurn(room, subMatch);
 
       if (msg.type === 'scrabble:play') {
         const placementsRaw = (msg.payload?.placements as TilePlacement[]) || [];
@@ -1694,6 +1996,105 @@ export async function handleRoomMessage(
         } else {
           broadcastRoom(room);
         }
+        return;
+      }
+    }
+
+    // WORDSHAKE ROOM ACTIONS
+    if (room.mode === 'wordshake' && room.wordshake) {
+      const wsState = room.wordshake;
+
+      if (msg.type === 'wordshake:start') {
+        if (playerId !== room.hostId) {
+          sendError(ws, 'Only the room host can start the Wordshake timer.');
+          return;
+        }
+        if (wsState.timerHandle) {
+          clearTimeout(wsState.timerHandle);
+          wsState.timerHandle = undefined;
+        }
+        const requestedDuration = Number(msg.payload?.durationSec);
+        if (Number.isFinite(requestedDuration)) {
+          wsState.durationSec = Math.max(60, Math.min(600, Math.round(requestedDuration)));
+        }
+        wsState.grid = generateWordshakeGrid();
+        wsState.roundNumber += 1;
+        wsState.status = 'PLAYING';
+        wsState.endsAt = Date.now() + wsState.durationSec * 1000;
+        for (const p of room.participants.values()) {
+          p.score = 0;
+          p.guessCount = 0;
+          p.lastTier = null;
+          wsState.playerWords.set(p.id, []);
+        }
+        wsState.timerHandle = setTimeout(() => {
+          if (!room.wordshake) return;
+          room.wordshake.status = 'FINISHED';
+          room.wordshake.endsAt = null;
+          room.wordshake.timerHandle = undefined;
+          broadcastRoom(room);
+        }, wsState.durationSec * 1000);
+        broadcastRoom(room);
+        return;
+      }
+
+      if (msg.type === 'wordshake:finish') {
+        if (playerId !== room.hostId) {
+          sendError(ws, 'Only the host can end the round early.');
+          return;
+        }
+        if (wsState.timerHandle) {
+          clearTimeout(wsState.timerHandle);
+          wsState.timerHandle = undefined;
+        }
+        wsState.status = 'FINISHED';
+        wsState.endsAt = null;
+        broadcastRoom(room);
+        return;
+      }
+
+      if (msg.type === 'wordshake:submit') {
+        if (wsState.status !== 'PLAYING') {
+          sendError(ws, 'Wait for the round to start before submitting words.');
+          return;
+        }
+        if (wsState.endsAt && Date.now() > wsState.endsAt + 1200) {
+          wsState.status = 'FINISHED';
+          wsState.endsAt = null;
+          broadcastRoom(room);
+          return;
+        }
+
+        const raw = String(msg.payload?.word ?? '').trim();
+        const lower = raw.toLowerCase();
+        const upper = raw.toUpperCase();
+
+        if (!/^[a-z]{3,16}$/.test(lower)) {
+          sendError(ws, 'Words must be 3 to 16 letters long.');
+          return;
+        }
+        if (!canBuildWordFromGrid(wsState.grid, upper)) {
+          sendError(ws, `"${upper}" cannot be built from the current 4×4 tiles.`);
+          return;
+        }
+
+        const myWords = wsState.playerWords.get(playerId) ?? [];
+        if (myWords.some((w) => w.word === upper)) {
+          sendError(ws, `You already found "${upper}".`);
+          return;
+        }
+        if (!isValidEnglishWord(lower)) {
+          sendError(ws, `"${upper}" is not in the English dictionary.`);
+          return;
+        }
+
+        const points = scoreWordshakeWord(lower);
+        myWords.unshift({ word: upper, points });
+        wsState.playerWords.set(playerId, myWords);
+        player.score += points;
+        player.guessCount = myWords.length;
+        player.lastTier = upper;
+        broadcastRoom(room);
         return;
       }
     }

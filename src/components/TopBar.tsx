@@ -16,6 +16,7 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string }> = [
   { id: 'overview', label: 'Home' },
   { id: 'contexto', label: 'Contexto' },
   { id: 'scrabble', label: 'Scrabble' },
+  { id: 'wordshake', label: 'Wordshake' },
   { id: 'quizzes', label: 'Quizzes' },
   { id: 'classes', label: 'Teachers & Classes' },
   { id: 'assignments', label: 'Assignments' },

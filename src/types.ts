@@ -2,6 +2,7 @@ export type NavTab =
   | 'overview'
   | 'contexto'
   | 'scrabble'
+  | 'wordshake'
   | 'quizzes'
   | 'classes'
   | 'my-classes'
@@ -247,7 +248,7 @@ export interface ScrabbleSubMatchSummary {
   moveLog?: Array<{
     playerId: string;
     playerName: string;
-    type: 'play' | 'swap' | 'pass';
+    type: 'play' | 'swap' | 'pass' | 'leave';
     words: string[];
     score: number;
     turnNumber: number;
@@ -295,7 +296,7 @@ export interface ScrabbleTeamView {
     moveLog: Array<{
       playerId: string;
       playerName: string;
-      type: 'play' | 'swap' | 'pass';
+      type: 'play' | 'swap' | 'pass' | 'leave';
       words: string[];
       score: number;
       turnNumber: number;
@@ -306,7 +307,7 @@ export interface ScrabbleTeamView {
 
 export interface RoomSnapshot {
   code: string;
-  mode: 'contexto' | 'scrabble' | 'quiz';
+  mode: 'contexto' | 'scrabble' | 'quiz' | 'wordshake';
   scrabbleVariant?: 'normal' | 'team';
   title: string;
   hostId: string;
@@ -329,7 +330,7 @@ export interface RoomSnapshot {
     moveLog: Array<{
       playerId: string;
       playerName: string;
-      type: 'play' | 'swap' | 'pass';
+      type: 'play' | 'swap' | 'pass' | 'leave';
       words: string[];
       score: number;
       turnNumber: number;
@@ -338,6 +339,14 @@ export interface RoomSnapshot {
     resetVote?: ResetVoteSummary;
   };
   scrabbleTeam?: ScrabbleTeamView;
+  wordshake?: {
+    status: 'LOBBY' | 'PLAYING' | 'FINISHED';
+    grid: string[];
+    roundNumber: number;
+    durationSec: number;
+    endsAt: number | null;
+    myWords: Array<{ word: string; points: number }>;
+  };
   quiz?: {
     quizTitle: string;
     topic: string;
